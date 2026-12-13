@@ -1,77 +1,193 @@
+const crypto = require('crypto');
 const defaultStore = require('../store');
 
 function resolvePathname(url, parts) {
   let raw = '';
-  if (typeof url === 'string') {
-    raw = url.split('?')[0];
-  } else if (url && typeof url.pathname === 'string') {
-    raw = url.pathname;
-  } else if (Array.isArray(parts) && parts.length > 0) {
-    raw = '/' + parts.join('/');
-  }
-  if (raw.length > 1 && raw.endsWith('/')) {
-    return raw.slice(0, -1);
-  }
+  if (typeof url === 'string') raw = url.split('?')[0];
+  else if (url && typeof url.pathname === 'string') raw = url.pathname;
+  else if (Array.isArray(parts) && parts.length > 0) raw = '/' + parts.join('/');
+  if (raw.length > 1 && raw.endsWith('/')) return raw.slice(0, -1);
   return raw;
 }
 
-/**
- * Handle authentication and current-user routes:
- * - GET /api/me: return the current user object from store.loadDB()
- * - POST /api/me/switch: switch db.currentUser and persist via store.saveDB()
- */
+function hashPassword(pw, salt) {
+  return crypto.scryptSync(String(pw), String(salt), 32).toString('hex');
+}
+
 async function handle(req, res, url, parts, store) {
-  const { loadDB, saveDB, sendJSON, readBody } = store || defaultStore;
+  const s = store || defaultStore;
+  const {
+    loadDB, saveDB, sendJSON, readBody, id,
+    HAS_SUPABASE, SUPABASE_URL, SUPABASE_KEY,
+    signLocalToken, sanitizeLogin, ensureUserProfileInDB,
+    setRequestAuth, getRequestAuth
+  } = s;
+
   const method = (req.method || 'GET').toUpperCase();
   const pathname = resolvePathname(url, parts);
 
   if (method === 'GET' && pathname === '/api/me') {
-    const db = loadDB();
-    const users = Array.isArray(db.users) ? db.users : [];
-    const current =
-      users.find(u => u.login === db.currentUser) ||
-      users[0] ||
-      (db.currentUser ? { login: db.currentUser } : null);
-
-    if (!current) {
-      sendJSON(res, 404, { error: 'No current user configured' });
+    const { user } = getRequestAuth();
+    if (!user) {
+      sendJSON(res, 200, { authenticated: false, login: null, name: 'Guest' });
       return true;
     }
-
-    sendJSON(res, 200, current);
+    const db = loadDB();
+    const profile = ensureUserProfileInDB(db, user) || user;
+    sendJSON(res, 200, { authenticated: true, ...profile, email: user.email || '' });
     return true;
   }
 
-  if (method === 'POST' && pathname === '/api/me/switch') {
-    let body;
-    try {
-      body = await readBody(req);
-    } catch (err) {
-      sendJSON(res, 400, { error: err.message || 'Invalid request body' });
+  if (method === 'POST' && pathname === '/api/auth/signup') {
+    const body = await readBody(req);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const rawUsername = String(body.username || (email ? email.split('@')[0] : '')).trim();
+    const login = sanitizeLogin(rawUsername);
+    const name = String(body.name || rawUsername || login).trim();
+
+    if (!email || !email.includes('@')) {
+      sendJSON(res, 400, { error: 'Valid email is required' });
+      return true;
+    }
+    if (password.length < 6) {
+      sendJSON(res, 400, { error: 'Password must be at least 6 characters' });
       return true;
     }
 
-    const rawLogin = body && (body.login ?? body.username ?? body.user);
-    const login = typeof rawLogin === 'string' ? rawLogin.trim() : '';
-    if (!login) {
-      sendJSON(res, 400, { error: 'Missing required field: login' });
+    if (HAS_SUPABASE) {
+      const r = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
+        method: 'POST',
+        headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email,
+          password,
+          data: { username: login, name }
+        })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        sendJSON(res, r.status, { error: data.msg || data.error_description || data.error || 'Signup failed' });
+        return true;
+      }
+
+      const accessToken = data.access_token || (data.session && data.session.access_token) || null;
+      const userObj = data.user || (data.session && data.session.user) || null;
+      if (!accessToken || !userObj) {
+        sendJSON(res, 200, {
+          needsConfirmation: true,
+          email,
+          message: 'Account created! Please check your email to confirm, then sign in.'
+        });
+        return true;
+      }
+
+      const authUser = {
+        id: userObj.id,
+        email: userObj.email || email,
+        login,
+        name,
+        avatar: `https://api.dicebear.com/9.x/identicon/svg?seed=${encodeURIComponent(login)}`
+      };
+      const db = loadDB();
+      const profile = ensureUserProfileInDB(db, authUser);
+      setRequestAuth(accessToken, authUser);
+      saveDB(db);
+      sendJSON(res, 201, {
+        access_token: accessToken,
+        refresh_token: data.refresh_token || (data.session && data.session.refresh_token) || '',
+        user: { authenticated: true, ...profile, email: authUser.email }
+      });
+      return true;
+    }
+
+    // Local fallback auth (for offline/test mode)
+    const db = loadDB();
+    if (!db.localCredentials) db.localCredentials = {};
+    if (db.localCredentials[email] || (db.users || []).some(u => u.login.toLowerCase() === login.toLowerCase())) {
+      sendJSON(res, 409, { error: 'Account with that email or username already exists' });
+      return true;
+    }
+    const uid = id('usr');
+    const salt = crypto.randomBytes(8).toString('hex');
+    db.localCredentials[email] = { id: uid, email, login, name, salt, hash: hashPassword(password, salt) };
+    const authUser = {
+      id: uid, email, login, name,
+      avatar: `https://api.dicebear.com/9.x/identicon/svg?seed=${encodeURIComponent(login)}`
+    };
+    const profile = ensureUserProfileInDB(db, authUser);
+    saveDB(db);
+    const token = signLocalToken(authUser);
+    sendJSON(res, 201, {
+      access_token: token,
+      user: { authenticated: true, ...profile, email }
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/login') {
+    const body = await readBody(req);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+
+    if (!email || !password) {
+      sendJSON(res, 400, { error: 'Email and password are required' });
+      return true;
+    }
+
+    if (HAS_SUPABASE) {
+      const r = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data.access_token || !data.user) {
+        sendJSON(res, 401, { error: data.error_description || data.msg || 'Invalid email or password' });
+        return true;
+      }
+      const meta = data.user.user_metadata || {};
+      const login = sanitizeLogin(meta.username || email.split('@')[0]);
+      const authUser = {
+        id: data.user.id,
+        email: data.user.email || email,
+        login,
+        name: meta.name || login,
+        avatar: `https://api.dicebear.com/9.x/identicon/svg?seed=${encodeURIComponent(login)}`
+      };
+      const db = loadDB();
+      const profile = ensureUserProfileInDB(db, authUser);
+      setRequestAuth(data.access_token, authUser);
+      saveDB(db);
+      sendJSON(res, 200, {
+        access_token: data.access_token,
+        refresh_token: data.refresh_token || '',
+        user: { authenticated: true, ...profile, email: authUser.email }
+      });
       return true;
     }
 
     const db = loadDB();
-    const users = Array.isArray(db.users) ? db.users : [];
-    const target =
-      users.find(u => u.login === login) ||
-      users.find(u => u.login.toLowerCase() === login.toLowerCase());
-
-    if (!target) {
-      sendJSON(res, 404, { error: `User '${login}' not found` });
+    const cred = db.localCredentials && db.localCredentials[email];
+    if (!cred || hashPassword(password, cred.salt) !== cred.hash) {
+      sendJSON(res, 401, { error: 'Invalid email or password' });
       return true;
     }
+    const authUser = {
+      id: cred.id, email: cred.email, login: cred.login, name: cred.name,
+      avatar: `https://api.dicebear.com/9.x/identicon/svg?seed=${encodeURIComponent(cred.login)}`
+    };
+    const profile = ensureUserProfileInDB(db, authUser);
+    const token = signLocalToken(authUser);
+    sendJSON(res, 200, {
+      access_token: token,
+      user: { authenticated: true, ...profile, email: authUser.email }
+    });
+    return true;
+  }
 
-    db.currentUser = target.login;
-    saveDB(db);
-    sendJSON(res, 200, { ...target, currentUser: db.currentUser });
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    sendJSON(res, 200, { ok: true });
     return true;
   }
 

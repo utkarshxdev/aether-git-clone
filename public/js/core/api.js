@@ -1,10 +1,33 @@
+const TOKEN_KEY = 'gh_access_token';
+
+export function getAuthToken() {
+  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {}
+  window.dispatchEvent(new CustomEvent('gh-auth-changed'));
+}
+
 export async function api(path, opts = {}) {
+  const token = getAuthToken();
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(opts.headers || {})
+  };
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,
+    headers,
     body: opts.body && typeof opts.body !== 'string' ? JSON.stringify(opts.body) : opts.body
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    window.dispatchEvent(new CustomEvent('gh-auth-required'));
+  }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }

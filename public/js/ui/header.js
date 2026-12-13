@@ -1,4 +1,5 @@
-import { api, esc } from '../core/api.js';
+import { api, esc, setAuthToken } from '../core/api.js';
+import { openAuthModal } from './authModal.js';
 
 const OCTICONS = {
   hamburger: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1 2.75A.75.75 0 0 1 1.75 2h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 2.75Zm0 5A.75.75 0 0 1 1.75 7h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 7.75ZM1.75 12h12.5a.75.75 0 0 1 0 1.5H1.75a.75.75 0 0 1 0-1.5Z"/></svg>',
@@ -618,8 +619,9 @@ export function renderHeader(el, user, parts = []) {
   ensureHeaderStyles();
   bindGlobalListeners();
 
-  const currentUser = user || { login: 'octocat', name: 'Octocat' };
-  const login = currentUser.login || 'octocat';
+  const currentUser = user || { authenticated: false, login: null, name: 'Guest' };
+  const isAuthed = Boolean(currentUser.authenticated && currentUser.login);
+  const login = currentUser.login || 'utkarsh';
   const routeParts = Array.isArray(parts) ? parts : [];
   const section = routeParts[0] || '';
 
@@ -705,17 +707,29 @@ export function renderHeader(el, user, parts = []) {
           <span class="gh-hdr-link-label">Explore</span>
         </a>
 
-        <a
-          href="#/${encodeURIComponent(login)}"
-          class="gh-hdr-avatar-link"
-          title="Signed in as ${esc(login)}"
-          aria-label="${esc(login)} profile"
-        >
-          ${renderAvatarContent(currentUser)}
-        </a>
+        ${isAuthed ? `
+          <a
+            href="#/${encodeURIComponent(login)}"
+            class="gh-hdr-avatar-link"
+            title="Signed in as @${esc(login)}"
+            aria-label="${esc(login)} profile"
+          >
+            ${renderAvatarContent(currentUser)}
+          </a>
+          <button type="button" class="gh-hdr-btn" id="gh-hdr-logout-btn" title="Sign out">Sign out</button>
+        ` : `
+          <button type="button" class="gh-hdr-btn" id="gh-hdr-login-btn">Sign in</button>
+          <button type="button" class="gh-hdr-btn" style="background:#238636;border-color:#238636;color:#fff" id="gh-hdr-signup-btn">Sign up</button>
+        `}
       </div>
     </header>
   `;
+
+  el.querySelector('#gh-hdr-login-btn')?.addEventListener('click', () => openAuthModal('login'));
+  el.querySelector('#gh-hdr-signup-btn')?.addEventListener('click', () => openAuthModal('signup'));
+  el.querySelector('#gh-hdr-logout-btn')?.addEventListener('click', () => {
+    setAuthToken('');
+  });
 
   const menuBtn = el.querySelector('#gh-hdr-menu-btn');
   if (menuBtn) {

@@ -8,6 +8,7 @@ const DB_FILE = path.join(DATA_DIR, 'db.json');
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const SUPABASE_KEY = process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY || '';
 const HAS_SUPABASE = Boolean(SUPABASE_URL && SUPABASE_KEY);
+const LOCAL_SECRET = process.env.LOCAL_AUTH_SECRET || 'aether-git-local-secret-v1';
 
 function id(prefix = 'id') {
   return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
@@ -16,7 +17,8 @@ function id(prefix = 'id') {
 function defaultDB() {
   const now = new Date().toISOString();
   return {
-    currentUser: 'utkarsh',
+    currentUser: null,
+    localCredentials: {},
     users: [
       {
         login: 'utkarsh',
@@ -273,20 +275,198 @@ function defaultDB() {
 
 let cache = null;
 let dirty = false;
+let activeUserJwt = null;
+let activeAuthUser = null;
 
-async function supabaseHeaders(extra = {}) {
+function setRequestAuth(jwt, authUser) {
+  activeUserJwt = jwt || null;
+  activeAuthUser = authUser || null;
+}
+
+function getRequestAuth() {
+  return { jwt: activeUserJwt, user: activeAuthUser };
+}
+
+function supabaseHeaders(extra = {}, bearerToken = null) {
+  const token = bearerToken || activeUserJwt || SUPABASE_KEY;
   return {
     apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${SUPABASE_KEY}`,
+    Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
     ...extra
   };
 }
 
+function sanitizeLogin(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 32) || 'user';
+}
+
+function signLocalToken(payload) {
+  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', LOCAL_SECRET).update(data).digest('base64url');
+  return `local.${data}.${sig}`;
+}
+
+function verifyLocalToken(token) {
+  if (!token || !token.startsWith('local.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const expected = crypto.createHmac('sha256', LOCAL_SECRET).update(parts[1]).digest('base64url');
+  if (parts[2] !== expected) return null;
+  try {
+    return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function verifyJwt(jwt) {
+  if (!jwt) return null;
+  if (!HAS_SUPABASE) {
+    return verifyLocalToken(jwt);
+  }
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${jwt}`
+    }
+  });
+  if (!res.ok) return null;
+  const u = await res.json();
+  if (!u || !u.id) return null;
+  const meta = u.user_metadata || {};
+  const login = sanitizeLogin(meta.username || (u.email ? u.email.split('@')[0] : u.id));
+  return {
+    id: u.id,
+    email: u.email || '',
+    login,
+    name: meta.name || login,
+    avatar: `https://api.dicebear.com/9.x/identicon/svg?seed=${encodeURIComponent(login)}`
+  };
+}
+
+function ensureUserProfileInDB(db, authUser) {
+  if (!db || !authUser || !authUser.login) return null;
+  if (!Array.isArray(db.users)) db.users = [];
+  let profile = db.users.find(u => u.login.toLowerCase() === authUser.login.toLowerCase());
+  if (!profile) {
+    profile = {
+      id: authUser.id,
+      login: authUser.login,
+      name: authUser.name || authUser.login,
+      avatar: authUser.avatar || `https://api.dicebear.com/9.x/identicon/svg?seed=${encodeURIComponent(authUser.login)}`,
+      bio: '',
+      location: '',
+      company: '',
+      followers: 0,
+      following: 0,
+      website: '',
+      pinned: []
+    };
+    db.users.push(profile);
+    dirty = true;
+  } else if (!profile.id && authUser.id) {
+    profile.id = authUser.id;
+  }
+  return profile;
+}
+
+async function syncNormalizedTables(authUser, bearerToken) {
+  if (!HAS_SUPABASE || !bearerToken || !authUser || !cache) return;
+  const headers = supabaseHeaders({ Prefer: 'resolution=merge-duplicates,return=minimal' }, bearerToken);
+
+  try {
+    // Sync current user's profile
+    const p = ensureUserProfileInDB(cache, authUser);
+    if (p) {
+      await fetch(`${SUPABASE_URL}/rest/v1/profiles`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify([{
+          id: authUser.id,
+          login: p.login,
+          name: p.name || p.login,
+          avatar: p.avatar || '',
+          bio: p.bio || ''
+        }])
+      });
+    }
+
+    // Sync repositories owned by current user
+    const ownedRepos = (cache.repos || []).filter(r => r.owner.toLowerCase() === authUser.login.toLowerCase());
+    if (ownedRepos.length > 0) {
+      await fetch(`${SUPABASE_URL}/rest/v1/repositories`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(ownedRepos.map(r => ({
+          id: r.id,
+          owner_id: authUser.id,
+          owner_login: r.owner,
+          name: r.name,
+          full_name: r.fullName,
+          description: r.description || '',
+          language: r.language || 'JavaScript',
+          visibility: r.visibility === 'private' ? 'private' : 'public',
+          stars: Number(r.stars || 0),
+          forks: Number(r.forks || 0),
+          updated_at: r.updatedAt || new Date().toISOString()
+        })))
+      });
+    }
+
+    // Sync issues authored by current user
+    const authoredIssues = (cache.issues || []).filter(i => (i.author || '').toLowerCase() === authUser.login.toLowerCase());
+    if (authoredIssues.length > 0) {
+      await fetch(`${SUPABASE_URL}/rest/v1/issues`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(authoredIssues.map(i => ({
+          id: i.id,
+          repo_full_name: i.repo,
+          number: Number(i.number || 0),
+          title: i.title,
+          body: i.body || '',
+          author_id: authUser.id,
+          author_login: authUser.login,
+          state: i.state === 'closed' ? 'closed' : 'open',
+          created_at: i.createdAt || new Date().toISOString()
+        })))
+      });
+    }
+
+    // Sync PRs authored by current user
+    const authoredPrs = (cache.pulls || []).filter(pr => (pr.author || '').toLowerCase() === authUser.login.toLowerCase());
+    if (authoredPrs.length > 0) {
+      await fetch(`${SUPABASE_URL}/rest/v1/pull_requests`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(authoredPrs.map(pr => ({
+          id: pr.id,
+          repo_full_name: pr.repo,
+          number: Number(pr.number || 0),
+          title: pr.title,
+          body: pr.body || '',
+          author_id: authUser.id,
+          author_login: authUser.login,
+          state: ['open', 'closed', 'merged'].includes(pr.state) ? pr.state : 'open',
+          head_branch: pr.head || 'patch-1',
+          base_branch: pr.base || 'main',
+          created_at: pr.createdAt || new Date().toISOString()
+        })))
+      });
+    }
+  } catch {
+    // Non-fatal secondary projection sync
+  }
+}
+
 async function syncFromSupabase() {
   if (!HAS_SUPABASE) return loadDB();
   const res = await fetch(`${SUPABASE_URL}/rest/v1/app_state?id=eq.main&select=data`, {
-    headers: await supabaseHeaders()
+    headers: supabaseHeaders({}, SUPABASE_KEY)
   });
   if (!res.ok) {
     throw new Error(`Supabase read failed: HTTP ${res.status}`);
@@ -298,17 +478,19 @@ async function syncFromSupabase() {
     return cache;
   }
   cache = defaultDB();
-  dirty = true;
-  await flushPending();
   return cache;
 }
 
 async function flushPending() {
   if (!HAS_SUPABASE || !dirty || !cache) return;
-  const payload = [{ id: 'main', data: cache, updated_at: new Date().toISOString() }];
+  if (!activeUserJwt) {
+    throw new Error('Authentication required for database write');
+  }
+  const cleanDb = { ...cache, currentUser: null };
+  const payload = [{ id: 'main', data: cleanDb, updated_at: new Date().toISOString() }];
   const res = await fetch(`${SUPABASE_URL}/rest/v1/app_state`, {
     method: 'POST',
-    headers: await supabaseHeaders({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
+    headers: supabaseHeaders({ Prefer: 'resolution=merge-duplicates,return=minimal' }, activeUserJwt),
     body: JSON.stringify(payload)
   });
   if (!res.ok) {
@@ -316,6 +498,9 @@ async function flushPending() {
     throw new Error(`Supabase write failed: HTTP ${res.status} ${txt}`);
   }
   dirty = false;
+  if (activeAuthUser) {
+    await syncNormalizedTables(activeAuthUser, activeUserJwt);
+  }
 }
 
 function loadDB() {
@@ -379,5 +564,13 @@ module.exports = {
   defaultDB,
   syncFromSupabase,
   flushPending,
-  HAS_SUPABASE
+  setRequestAuth,
+  getRequestAuth,
+  verifyJwt,
+  signLocalToken,
+  sanitizeLogin,
+  ensureUserProfileInDB,
+  HAS_SUPABASE,
+  SUPABASE_URL,
+  SUPABASE_KEY
 };

@@ -2,19 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const store = require('./store');
-
-const routes = [
-  require('./routes/auth'),
-  require('./routes/repos'),
-  require('./routes/git'),
-  require('./routes/issues'),
-  require('./routes/pulls'),
-  require('./routes/actions'),
-  require('./routes/releases'),
-  require('./routes/discussions'),
-  require('./routes/search'),
-  require('./routes/users')
-];
+const { handleApiRequest } = require('./appHandler');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const PORT = Number(process.env.PORT || 3030);
@@ -50,7 +38,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type'
+      'Access-Control-Allow-Headers': 'Content-Type,Authorization'
     });
     return res.end();
   }
@@ -60,14 +48,11 @@ const server = http.createServer(async (req, res) => {
 
   if (parts[0] === 'api') {
     try {
-      for (const r of routes) {
-        const handled = await r.handle(req, res, url, parts, store);
-        if (handled) return;
-      }
-      return store.sendJSON(res, 404, { error: `API route not found: ${url.pathname}` });
+      await handleApiRequest(req, res, url, parts);
     } catch (err) {
-      return store.sendJSON(res, 500, { error: err.message || 'Internal error' });
+      store.sendJSON(res, 500, { error: err.message || 'Internal error' });
     }
+    return;
   }
 
   serveStatic(res, url.pathname);

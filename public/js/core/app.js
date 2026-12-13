@@ -23,6 +23,7 @@ import { renderNewIssue } from '../pages/newIssue.js';
 import { renderOrg } from '../pages/org.js';
 import { renderGists } from '../pages/gists.js';
 import { initModal } from '../ui/modal.js';
+import { openAuthModal } from '../ui/authModal.js';
 import { api } from './api.js';
 
 const state = { user: null };
@@ -31,11 +32,18 @@ export function navigate(hash) {
   window.location.hash = hash;
 }
 
+async function refreshUser() {
+  try {
+    state.user = await api('/api/me');
+  } catch {
+    state.user = { authenticated: false, login: null, name: 'Guest' };
+  }
+}
+
 async function route() {
   const app = document.getElementById('app');
-  if (!state.user) {
-    try { state.user = await api('/api/me'); } catch { state.user = { login: 'utkarsh', name: 'Utkarsh' }; }
-  }
+  if (!state.user) await refreshUser();
+
   const raw = (window.location.hash || '#/').slice(1);
   const [pathPart, queryPart] = raw.split('?');
   const parts = pathPart.split('/').filter(Boolean);
@@ -46,6 +54,14 @@ async function route() {
   const main = document.getElementById('main-mount');
 
   try {
+    if (parts[0] === 'login') {
+      openAuthModal('login');
+      return await renderHome(main, state.user);
+    }
+    if (parts[0] === 'signup') {
+      openAuthModal('signup');
+      return await renderHome(main, state.user);
+    }
     if (parts.length === 0) return await renderHome(main, state.user);
     if (parts[0] === 'explore') return await renderExplore(main, query.get('q') || '');
     if (parts[0] === 'search') return await renderExplore(main, query.get('q') || '');
@@ -80,6 +96,11 @@ async function route() {
 }
 
 initModal();
+window.addEventListener('gh-auth-changed', async () => {
+  await refreshUser();
+  route();
+});
+window.addEventListener('gh-auth-required', () => openAuthModal('login'));
 window.addEventListener('hashchange', route);
 window.addEventListener('DOMContentLoaded', route);
 route();

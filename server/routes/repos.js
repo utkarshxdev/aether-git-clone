@@ -176,7 +176,8 @@ async function handle(req, res, url, parts, store) {
       return true;
     }
 
-    const owner = (typeof body.owner === 'string' && body.owner.trim()) || db.currentUser || 'utkarsh';
+    const authUser = store && store.getRequestAuth ? store.getRequestAuth().user : null;
+    const owner = (authUser && authUser.login) || db.currentUser || 'utkarsh';
     if (findRepo(db, owner, name).repo) {
       sendJSON(res, 409, { error: `Repository ${owner}/${name} already exists` });
       return true;
