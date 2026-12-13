@@ -1,0 +1,805 @@
+/* GitHub Dark Default — Issues, Pull Requests, Discussions, Projects (Kanban) & Actions */
+
+/* Issue & PR List Rows */
+.issue-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  background-color: #0d1117;
+  border-bottom: 1px solid #30363d;
+  transition: background-color 0.12s ease;
+}
+
+.issue-row:first-child {
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+}
+
+.issue-row:last-child {
+  border-bottom: none;
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+
+.issue-row:hover {
+  background-color: #161b22;
+}
+
+.issue-row .issue-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.issue-row .issue-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.issue-row .issue-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+  margin-left: auto;
+  color: #8b949e;
+  font-size: 12px;
+}
+
+.issue-title {
+  display: inline;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #e6edf3;
+  text-decoration: none;
+  word-break: break-word;
+  vertical-align: middle;
+}
+
+.issue-title:hover,
+a.issue-title:hover {
+  color: #58a6ff;
+  text-decoration: none;
+}
+
+.issue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8b949e;
+}
+
+.issue-meta a {
+  color: #8b949e;
+  text-decoration: none;
+}
+
+.issue-meta a:hover {
+  color: #58a6ff;
+  text-decoration: underline;
+}
+
+/* State Badges & Indicators */
+.state-open,
+.state-closed,
+.state-merged {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+  color: #ffffff;
+}
+
+.state-open {
+  background-color: #238636;
+  border: 1px solid rgba(46, 160, 67, 0.4);
+}
+
+.state-closed {
+  background-color: #8957e5;
+  border: 1px solid rgba(163, 113, 247, 0.4);
+}
+
+.state-closed.state-danger,
+.state-closed-danger {
+  background-color: #da3633;
+  border: 1px solid rgba(248, 81, 73, 0.4);
+}
+
+.state-merged {
+  background-color: #8957e5;
+  border: 1px solid rgba(163, 113, 247, 0.4);
+}
+
+.issue-icon .state-open,
+.state-icon.state-open {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #3fb950;
+}
+
+.issue-icon .state-closed,
+.state-icon.state-closed {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #a371f7;
+}
+
+.issue-icon .state-merged,
+.state-icon.state-merged {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #a371f7;
+}
+
+/* Conversation Timeline */
+.timeline {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-left: 0;
+  margin: 16px 0;
+}
+
+.timeline::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 56px;
+  width: 2px;
+  background-color: #30363d;
+  z-index: 0;
+}
+
+.timeline-item {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.timeline-item--event {
+  padding-left: 41px;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: #8b949e;
+}
+
+.timeline-item--event .timeline-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background-color: #21262d;
+  border: 2px solid #0d1117;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #8b949e;
+  flex-shrink: 0;
+}
+
+.timeline-item--event a {
+  color: #e6edf3;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.timeline-item--event a:hover {
+  color: #58a6ff;
+  text-decoration: underline;
+}
+
+.timeline-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid #30363d;
+  background-color: #161b22;
+  flex-shrink: 0;
+  object-fit: cover;
+}
+
+/* Comment Box */
+.comment-box {
+  flex: 1;
+  min-width: 0;
+  background-color: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  position: relative;
+}
+
+.comment-box.is-author {
+  border-color: #388bfd66;
+}
+
+.comment-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  background-color: #161b22;
+  border-bottom: 1px solid #30363d;
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+  font-size: 13px;
+  color: #8b949e;
+}
+
+.comment-box.is-author .comment-header {
+  background-color: rgba(56, 139, 253, 0.1);
+  border-bottom-color: #388bfd66;
+}
+
+.comment-header-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.comment-header strong,
+.comment-author {
+  color: #e6edf3;
+  font-weight: 600;
+}
+
+.comment-role-badge {
+  display: inline-block;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #8b949e;
+  border: 1px solid #30363d;
+  border-radius: 9999px;
+}
+
+.comment-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.comment-body {
+  padding: 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #e6edf3;
+  background-color: #0d1117;
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+  overflow-wrap: break-word;
+}
+
+/* Rendered Markdown Body */
+.md-body {
+  font-size: 14px;
+  line-height: 1.6;
+  color: #e6edf3;
+  word-wrap: break-word;
+}
+
+.md-body > *:first-child {
+  margin-top: 0 !important;
+}
+
+.md-body > *:last-child {
+  margin-bottom: 0 !important;
+}
+
+.md-body p {
+  margin: 0 0 14px;
+}
+
+.md-body a {
+  color: #58a6ff;
+  text-decoration: none;
+}
+
+.md-body a:hover {
+  text-decoration: underline;
+}
+
+.md-body strong {
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.md-body hr {
+  height: 2px;
+  padding: 0;
+  margin: 20px 0;
+  background-color: #30363d;
+  border: 0;
+}
+
+/* Markdown Headings */
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  margin-top: 22px;
+  margin-bottom: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #e6edf3;
+}
+
+.md-body h1 {
+  font-size: 1.75em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid #30363d;
+}
+
+.md-body h2 {
+  font-size: 1.4em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid #30363d;
+}
+
+.md-body h3 {
+  font-size: 1.18em;
+}
+
+.md-body h4 {
+  font-size: 1em;
+}
+
+.md-body h5 {
+  font-size: 0.9em;
+}
+
+.md-body h6 {
+  font-size: 0.85em;
+  color: #8b949e;
+}
+
+/* Markdown Code & Preformatted Blocks */
+.md-body code,
+.md-body tt {
+  padding: 0.2em 0.4em;
+  margin: 0;
+  font-size: 85%;
+  font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
+  background-color: rgba(110, 118, 129, 0.28);
+  border-radius: 6px;
+  color: #e6edf3;
+}
+
+.md-body pre {
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  overflow: auto;
+  font-size: 85%;
+  line-height: 1.45;
+  background-color: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+}
+
+.md-body pre code {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+  line-height: inherit;
+  word-wrap: normal;
+  background-color: transparent;
+  border: 0;
+  font-size: 100%;
+}
+
+/* Markdown Lists */
+.md-body ul,
+.md-body ol {
+  margin: 0 0 14px;
+  padding-left: 2em;
+}
+
+.md-body ul {
+  list-style-type: disc;
+}
+
+.md-body ol {
+  list-style-type: decimal;
+}
+
+.md-body ul ul,
+.md-body ol ul {
+  list-style-type: circle;
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.md-body ul ul ul,
+.md-body ol ul ul {
+  list-style-type: square;
+}
+
+.md-body li {
+  margin-top: 4px;
+}
+
+.md-body li > p {
+  margin-top: 8px;
+}
+
+.md-body input[type="checkbox"] {
+  margin: 0 6px 0 -20px;
+  vertical-align: middle;
+  accent-color: #238636;
+}
+
+/* Markdown Blockquotes */
+.md-body blockquote {
+  margin: 0 0 16px;
+  padding: 4px 16px;
+  color: #8b949e;
+  border-left: 3px solid #30363d;
+}
+
+.md-body blockquote > :first-child {
+  margin-top: 0;
+}
+
+.md-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* Markdown Tables */
+.md-body table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow: auto;
+  margin: 0 0 16px;
+  border-spacing: 0;
+  border-collapse: collapse;
+}
+
+.md-body table th,
+.md-body table td {
+  padding: 6px 13px;
+  border: 1px solid #30363d;
+}
+
+.md-body table th {
+  font-weight: 600;
+  background-color: #161b22;
+  color: #e6edf3;
+}
+
+.md-body table tr {
+  background-color: #0d1117;
+  border-top: 1px solid #30363d;
+}
+
+.md-body table tr:nth-child(2n) {
+  background-color: #161b22;
+}
+
+.md-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background-color: #0d1117;
+}
+
+/* Projects Kanban Board */
+.kanban-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  align-items: start;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+
+.kanban-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 320px;
+  padding: 12px;
+  background-color: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+}
+
+.kanban-col-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 8px;
+  border-bottom: 1px solid #30363d;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.kanban-col-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #8b949e;
+  background-color: rgba(110, 118, 129, 0.25);
+  border-radius: 9999px;
+}
+
+.kanban-col.is-drag-over {
+  border-color: #58a6ff;
+  background-color: rgba(88, 166, 255, 0.06);
+}
+
+.kanban-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background-color: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  color: #e6edf3;
+  cursor: grab;
+  transition: border-color 0.12s ease, background-color 0.12s ease, transform 0.12s ease;
+}
+
+.kanban-card:hover {
+  border-color: #58a6ff;
+  background-color: #161b22;
+}
+
+.kanban-card:active {
+  cursor: grabbing;
+}
+
+.kanban-card.is-dragging {
+  opacity: 0.55;
+}
+
+.kanban-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #e6edf3;
+  word-break: break-word;
+}
+
+.kanban-card-title a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.kanban-card-title a:hover {
+  color: #58a6ff;
+}
+
+.kanban-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: #8b949e;
+}
+
+/* GitHub Actions Workflow Runs & Log Panel */
+.action-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  background-color: #0d1117;
+  border-bottom: 1px solid #30363d;
+  transition: background-color 0.12s ease;
+}
+
+.action-run-row:first-child {
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+}
+
+.action-run-row:last-child {
+  border-bottom: none;
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+
+.action-run-row:hover {
+  background-color: #161b22;
+}
+
+.action-run-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.action-run-status {
+  flex-shrink: 0;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.action-run-status.status-success {
+  color: #3fb950;
+}
+
+.action-run-status.status-failure {
+  color: #f85149;
+}
+
+.action-run-status.status-pending,
+.action-run-status.status-running {
+  color: #d29922;
+}
+
+.action-run-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #e6edf3;
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.action-run-title:hover {
+  color: #58a6ff;
+  text-decoration: underline;
+}
+
+.action-run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #8b949e;
+}
+
+.action-run-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: #8b949e;
+}
+
+.log-panel {
+  background-color: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #e6edf3;
+}
+
+.log-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background-color: #161b22;
+  border-bottom: 1px solid #30363d;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.log-panel-body {
+  max-height: 540px;
+  overflow: auto;
+  padding: 8px 0;
+  background-color: #0d1117;
+}
+
+.log-line {
+  display: flex;
+  align-items: flex-start;
+  padding: 1px 16px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.log-line:hover {
+  background-color: rgba(110, 118, 129, 0.14);
+}
+
+.log-line-num {
+  width: 44px;
+  flex-shrink: 0;
+  user-select: none;
+  color: #6e7681;
+  text-align: right;
+  padding-right: 16px;
+}
+
+.log-line-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.log-line.is-error {
+  background-color: rgba(248, 81, 73, 0.1);
+  color: #f85149;
+}
+
+.log-line.is-warning {
+  background-color: rgba(210, 153, 34, 0.1);
+  color: #d29922;
+}
+
+.log-line.is-success {
+  color: #3fb950;
+}
+
+/* Responsive Adjustments */
+@media (max-width: 768px) {
+  .timeline::before {
+    left: 20px;
+  }
+
+  .timeline-avatar {
+    width: 32px;
+    height: 32px;
+  }
+
+  .timeline-item--event {
+    padding-left: 5px;
+  }
+
+  .issue-row,
+  .action-run-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .issue-row .issue-right,
+  .action-run-right {
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+}

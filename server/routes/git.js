@@ -1,0 +1,379 @@
+const crypto = require('crypto');
+
+const GIT_RESOURCES = new Set(['tree', 'blob', 'commits', 'branches', 'wiki']);
+
+function parseRoute(url, parts) {
+  const rawParts = Array.isArray(parts)
+    ? parts
+    : (typeof url === 'string' ? url.split('?')[0] : url.pathname || '')
+        .split('/')
+        .filter(Boolean);
+
+  if (rawParts[0] === 'api' && rawParts[1] === 'repos' && rawParts.length >= 5) {
+    return {
+      owner: decodeURIComponent(rawParts[2]),
+      repoName: decodeURIComponent(rawParts[3]),
+      resource: rawParts[4],
+      rest: rawParts.slice(5)
+    };
+  }
+
+  if (rawParts[0] === 'repos' && rawParts.length >= 4) {
+    return {
+      owner: decodeURIComponent(rawParts[1]),
+      repoName: decodeURIComponent(rawParts[2]),
+      resource: rawParts[3],
+      rest: rawParts.slice(4)
+    };
+  }
+
+  return null;
+}
+
+function getSearchParams(req, url) {
+  if (url && url.searchParams) return url.searchParams;
+  try {
+    return new URL(req.url || '/', 'http://localhost').searchParams;
+  } catch {
+    return new URLSearchParams();
+  }
+}
+
+function normalizePath(rawPath) {
+  return String(rawPath || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '');
+}
+
+function isSafeRepoPath(filePath) {
+  if (!filePath) return false;
+  const segments = filePath.split('/');
+  return !segments.some(seg => !seg || seg === '.' || seg === '..');
+}
+
+function buildTreeEntries(filesMap, dirPath, recursive) {
+  const allPaths = Object.keys(filesMap).sort();
+
+  if (recursive) {
+    const prefix = dirPath ? `${dirPath}/` : '';
+    const entries = allPaths
+      .filter(p => !dirPath || p.startsWith(prefix))
+      .map(p => ({
+        name: p.split('/').pop(),
+        path: p,
+        type: 'file',
+        size: Buffer.byteLength(String(filesMap[p] ?? ''), 'utf8')
+      }));
+    return { entries, allPaths };
+  }
+
+  const entryMap = new Map();
+  const prefix = dirPath ? `${dirPath}/` : '';
+
+  for (const filePath of allPaths) {
+    if (dirPath && !filePath.startsWith(prefix)) continue;
+    const rel = dirPath ? filePath.slice(prefix.length) : filePath;
+    if (!rel) continue;
+
+    const slashIdx = rel.indexOf('/');
+    if (slashIdx !== -1) {
+      const dirName = rel.slice(0, slashIdx);
+      const subPath = dirPath ? `${dirPath}/${dirName}` : dirName;
+      if (!entryMap.has(subPath)) {
+        entryMap.set(subPath, {
+          name: dirName,
+          path: subPath,
+          type: 'dir',
+          size: 0
+        });
+      }
+    } else {
+      entryMap.set(filePath, {
+        name: rel,
+        path: filePath,
+        type: 'file',
+        size: Buffer.byteLength(String(filesMap[filePath] ?? ''), 'utf8')
+      });
+    }
+  }
+
+  const entries = Array.from(entryMap.values()).sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  return { entries, allPaths };
+}
+
+function toSlug(title) {
+  return String(title || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9\s_-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+async function handle(req, res, url, parts, store) {
+  const route = parseRoute(url, parts);
+  if (!route || !GIT_RESOURCES.has(route.resource)) {
+    return false;
+  }
+
+  const { loadDB, saveDB, sendJSON, readBody } = store || require('../store');
+  const db = loadDB();
+  const repo = (db.repos || []).find(
+    r =>
+      r.owner.toLowerCase() === route.owner.toLowerCase() &&
+      r.name.toLowerCase() === route.repoName.toLowerCase()
+  );
+
+  if (!repo) {
+    sendJSON(res, 404, { error: `Repository ${route.owner}/${route.repoName} not found` });
+    return true;
+  }
+
+  const searchParams = getSearchParams(req, url);
+  const method = (req.method || 'GET').toUpperCase();
+  const defaultBranch = repo.defaultBranch || 'main';
+  const branches = Array.isArray(repo.branches) && repo.branches.length > 0
+    ? repo.branches
+    : [defaultBranch];
+
+  if (route.resource === 'tree' && method === 'GET') {
+    const rawPath = searchParams.get('path') || route.rest.map(decodeURIComponent).join('/');
+    const dirPath = normalizePath(rawPath);
+    const branch = searchParams.get('ref') || searchParams.get('branch') || defaultBranch;
+    const recursive = searchParams.get('recursive') === '1' || searchParams.get('recursive') === 'true';
+    const { entries, allPaths } = buildTreeEntries(repo.files || {}, dirPath, recursive);
+
+    sendJSON(res, 200, {
+      owner: repo.owner,
+      repo: repo.name,
+      branch,
+      defaultBranch,
+      branches,
+      path: dirPath,
+      entries,
+      files: allPaths,
+      latestCommit: (repo.commits && repo.commits[0]) || null
+    });
+    return true;
+  }
+
+  if (route.resource === 'blob' && method === 'GET') {
+    const rawPath = searchParams.get('path') || route.rest.map(decodeURIComponent).join('/');
+    const filePath = normalizePath(rawPath);
+    if (!filePath) {
+      sendJSON(res, 400, { error: 'Query parameter "path" is required' });
+      return true;
+    }
+
+    const filesMap = repo.files || {};
+    if (!Object.prototype.hasOwnProperty.call(filesMap, filePath)) {
+      sendJSON(res, 404, { error: `File "${filePath}" not found` });
+      return true;
+    }
+
+    const content = String(filesMap[filePath]);
+    const branch = searchParams.get('ref') || searchParams.get('branch') || defaultBranch;
+    sendJSON(res, 200, {
+      owner: repo.owner,
+      repo: repo.name,
+      branch,
+      path: filePath,
+      name: filePath.split('/').pop(),
+      content,
+      size: Buffer.byteLength(content, 'utf8'),
+      lines: content === '' ? 0 : content.split('\n').length,
+      lastCommit: (repo.commits && repo.commits[0]) || null
+    });
+    return true;
+  }
+
+  if (route.resource === 'blob' && (method === 'PUT' || method === 'POST')) {
+    const body = await readBody(req);
+    const rawPath = body.path || searchParams.get('path') || route.rest.map(decodeURIComponent).join('/');
+    const filePath = normalizePath(rawPath);
+
+    if (!isSafeRepoPath(filePath)) {
+      sendJSON(res, 400, { error: 'A valid file "path" is required' });
+      return true;
+    }
+    if (typeof body.content !== 'string') {
+      sendJSON(res, 400, { error: 'Field "content" must be a string' });
+      return true;
+    }
+
+    repo.files = repo.files || {};
+    const existed = Object.prototype.hasOwnProperty.call(repo.files, filePath);
+    repo.files[filePath] = body.content;
+
+    const now = new Date().toISOString();
+    const branch = body.branch || searchParams.get('branch') || defaultBranch;
+    const sha = crypto.randomBytes(4).toString('hex').slice(0, 7);
+    const message =
+      (body.message && String(body.message).trim()) ||
+      `${existed ? 'Update' : 'Create'} ${filePath}`;
+    const author = (body.author && String(body.author).trim()) || db.currentUser || repo.owner;
+
+    const commit = { sha, message, author, branch, path: filePath, date: now };
+    repo.commits = Array.isArray(repo.commits) ? repo.commits : [];
+    repo.commits.unshift(commit);
+    repo.updatedAt = now;
+    saveDB(db);
+
+    sendJSON(res, 200, {
+      path: filePath,
+      name: filePath.split('/').pop(),
+      branch,
+      content: repo.files[filePath],
+      size: Buffer.byteLength(repo.files[filePath], 'utf8'),
+      commit,
+      commits: repo.commits,
+      updatedAt: now
+    });
+    return true;
+  }
+
+  if (route.resource === 'commits' && method === 'GET') {
+    const branch = searchParams.get('branch') || searchParams.get('ref') || defaultBranch;
+    const pathFilter = normalizePath(searchParams.get('path') || '');
+    const limitParam = parseInt(searchParams.get('limit') || '', 10);
+
+    let commits = Array.isArray(repo.commits) ? [...repo.commits] : [];
+    if (pathFilter) {
+      commits = commits.filter(c => c.path === pathFilter);
+    }
+    if (branch && branch !== defaultBranch) {
+      commits = commits.filter(c => !c.branch || c.branch === branch);
+    }
+    if (Number.isFinite(limitParam) && limitParam > 0) {
+      commits = commits.slice(0, limitParam);
+    }
+
+    sendJSON(res, 200, {
+      owner: repo.owner,
+      repo: repo.name,
+      branch,
+      commits
+    });
+    return true;
+  }
+
+  if (route.resource === 'branches' && method === 'GET') {
+    sendJSON(res, 200, {
+      owner: repo.owner,
+      repo: repo.name,
+      defaultBranch,
+      branches
+    });
+    return true;
+  }
+
+  if (route.resource === 'branches' && method === 'POST') {
+    const body = await readBody(req);
+    const branchName = String(body.name || body.branch || '').trim();
+
+    if (
+      !branchName ||
+      branchName.includes('..') ||
+      branchName.startsWith('/') ||
+      branchName.endsWith('/') ||
+      !/^[a-zA-Z0-9._/-]+$/.test(branchName)
+    ) {
+      sendJSON(res, 400, { error: 'Invalid branch name' });
+      return true;
+    }
+
+    repo.branches = branches.slice();
+    if (repo.branches.includes(branchName)) {
+      sendJSON(res, 409, { error: `Branch "${branchName}" already exists` });
+      return true;
+    }
+
+    repo.branches.push(branchName);
+    repo.updatedAt = new Date().toISOString();
+    saveDB(db);
+
+    sendJSON(res, 201, {
+      name: branchName,
+      from: body.from || defaultBranch,
+      defaultBranch,
+      branches: repo.branches
+    });
+    return true;
+  }
+
+  if (route.resource === 'wiki' && method === 'GET') {
+    const pages = Array.isArray(repo.wiki) ? repo.wiki : [];
+    const slug = searchParams.get('slug') || (route.rest[0] ? decodeURIComponent(route.rest[0]) : '');
+
+    if (slug) {
+      const page = pages.find(p => String(p.slug || '').toLowerCase() === slug.toLowerCase());
+      if (!page) {
+        sendJSON(res, 404, { error: `Wiki page "${slug}" not found` });
+        return true;
+      }
+      sendJSON(res, 200, { owner: repo.owner, repo: repo.name, page, pages });
+      return true;
+    }
+
+    sendJSON(res, 200, {
+      owner: repo.owner,
+      repo: repo.name,
+      pages
+    });
+    return true;
+  }
+
+  if (route.resource === 'wiki' && method === 'POST') {
+    const body = await readBody(req);
+    const title = String(body.title || body.slug || '').trim();
+    const slug = toSlug(body.slug || title);
+
+    if (!title || !slug) {
+      sendJSON(res, 400, { error: 'Field "title" is required' });
+      return true;
+    }
+    if (typeof body.content !== 'string') {
+      sendJSON(res, 400, { error: 'Field "content" must be a string' });
+      return true;
+    }
+
+    repo.wiki = Array.isArray(repo.wiki) ? repo.wiki : [];
+    const now = new Date().toISOString();
+    const author = (body.author && String(body.author).trim()) || db.currentUser || repo.owner;
+    const existingIdx = repo.wiki.findIndex(
+      p => String(p.slug || '').toLowerCase() === slug.toLowerCase()
+    );
+
+    const page = {
+      slug,
+      title,
+      content: body.content,
+      author,
+      updatedAt: now
+    };
+
+    if (existingIdx !== -1) {
+      repo.wiki[existingIdx] = page;
+    } else {
+      repo.wiki.push(page);
+    }
+
+    repo.updatedAt = now;
+    saveDB(db);
+
+    sendJSON(res, existingIdx !== -1 ? 200 : 201, {
+      page,
+      pages: repo.wiki
+    });
+    return true;
+  }
+
+  sendJSON(res, 405, { error: `Method ${method} not allowed` });
+  return true;
+}
+
+module.exports = { handle };
