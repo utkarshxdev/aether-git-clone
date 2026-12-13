@@ -1,5 +1,8 @@
 const crypto = require('crypto');
 const defaultStore = require('../store');
+const gitEngine = require('../lib/gitEngine');
+const { scanRepository } = require('../lib/securityScanner');
+const { pushNotification } = require('../lib/notify');
 
 const LANGUAGE_COLORS = {
   JavaScript: '#f1e05a',
@@ -301,6 +304,10 @@ async function handle(req, res, url, parts, store) {
         repo.defaultBranch = body.defaultBranch;
       }
 
+      if (typeof body.archived === 'boolean') {
+        repo.archived = body.archived;
+      }
+
       repo.updatedAt = new Date().toISOString();
       saveDB(db);
       sendJSON(res, 200, repo);
@@ -343,6 +350,14 @@ async function handle(req, res, url, parts, store) {
       repo.starredBy.push(actor);
       repo.stars = (repo.stars || 0) + 1;
       starred = true;
+      pushNotification(db, {
+        repoFullName: repo.fullName,
+        title: `${actor} starred ${repo.fullName}`,
+        reason: 'star',
+        target: `#/${repo.owner}/${repo.name}`,
+        actor,
+        recipients: [repo.owner]
+      });
     }
 
     saveDB(db);
@@ -353,6 +368,161 @@ async function handle(req, res, url, parts, store) {
       fullName: repo.fullName
     });
     return true;
+  }
+
+  // POST /api/repos/:owner/:repo/watch
+  if (sub.length === 3 && sub[2] === 'watch' && method === 'POST') {
+    const [ownerParam, repoParam] = sub;
+    const db = loadDB();
+    const { repo } = findRepo(db, ownerParam, repoParam);
+    if (!repo) {
+      sendJSON(res, 404, { error: 'Repository not found' });
+      return true;
+    }
+    const actor = db.currentUser || 'utkarsh';
+    if (!Array.isArray(repo.watchedBy)) repo.watchedBy = [];
+    const idx = repo.watchedBy.indexOf(actor);
+    let watching;
+    if (idx >= 0) {
+      repo.watchedBy.splice(idx, 1);
+      repo.watchers = Math.max(0, (repo.watchers || 1) - 1);
+      watching = false;
+    } else {
+      repo.watchedBy.push(actor);
+      repo.watchers = (repo.watchers || 0) + 1;
+      watching = true;
+    }
+    saveDB(db);
+    sendJSON(res, 200, { watching, watchers: repo.watchers, watchedBy: repo.watchedBy });
+    return true;
+  }
+
+  // POST/DELETE /api/repos/:owner/:repo/collaborators
+  if (sub.length >= 3 && sub.length <= 4 && sub[2] === 'collaborators') {
+    const [ownerParam, repoParam] = sub;
+    const db = loadDB();
+    const { repo } = findRepo(db, ownerParam, repoParam);
+    if (!repo) {
+      sendJSON(res, 404, { error: 'Repository not found' });
+      return true;
+    }
+    repo.collaborators = Array.isArray(repo.collaborators) ? repo.collaborators : [];
+    if (method === 'GET') {
+      sendJSON(res, 200, { collaborators: repo.collaborators });
+      return true;
+    }
+    if (method === 'POST') {
+      const body = await readBody(req);
+      const login = typeof body.login === 'string' ? body.login.trim().replace(/^@/, '') : '';
+      if (!login) {
+        sendJSON(res, 400, { error: 'Collaborator username is required' });
+        return true;
+      }
+      if (!repo.collaborators.some(c => c.toLowerCase() === login.toLowerCase())) {
+        repo.collaborators.push(login);
+        pushNotification(db, {
+          repoFullName: repo.fullName,
+          title: `${db.currentUser || repo.owner} added @${login} as a collaborator`,
+          reason: 'invitation',
+          target: `#/${repo.owner}/${repo.name}`,
+          actor: db.currentUser || repo.owner,
+          recipients: [login]
+        });
+      }
+      saveDB(db);
+      sendJSON(res, 200, { collaborators: repo.collaborators });
+      return true;
+    }
+    if (method === 'DELETE' && sub[3]) {
+      const target = decodeURIComponent(sub[3]).toLowerCase();
+      repo.collaborators = repo.collaborators.filter(c => c.toLowerCase() !== target);
+      saveDB(db);
+      sendJSON(res, 200, { collaborators: repo.collaborators });
+      return true;
+    }
+  }
+
+  // PUT /api/repos/:owner/:repo/protection/:branch
+  if (sub.length === 4 && sub[2] === 'protection' && method === 'PUT') {
+    const [ownerParam, repoParam, , branchName] = sub;
+    const db = loadDB();
+    const { repo } = findRepo(db, ownerParam, repoParam);
+    if (!repo) {
+      sendJSON(res, 404, { error: 'Repository not found' });
+      return true;
+    }
+    const body = await readBody(req);
+    repo.branchProtection = repo.branchProtection || {};
+    const branch = decodeURIComponent(branchName);
+    repo.branchProtection[branch] = {
+      requirePullRequest: Boolean(body.requirePullRequest),
+      requireReview: Boolean(body.requireReview),
+      updatedAt: new Date().toISOString()
+    };
+    saveDB(db);
+    sendJSON(res, 200, { branch, rule: repo.branchProtection[branch], branchProtection: repo.branchProtection });
+    return true;
+  }
+
+  // GET /api/repos/:owner/:repo/security & POST /security/dismiss & POST/PATCH /advisories
+  if (sub.length >= 3 && sub[2] === 'security') {
+    const [ownerParam, repoParam] = sub;
+    const db = loadDB();
+    const { repo } = findRepo(db, ownerParam, repoParam);
+    if (!repo) {
+      sendJSON(res, 404, { error: 'Repository not found' });
+      return true;
+    }
+    if (method === 'GET' && sub.length === 3) {
+      const report = scanRepository(repo);
+      sendJSON(res, 200, { ...report, advisories: repo.advisories || [] });
+      return true;
+    }
+    if (method === 'POST' && sub[3] === 'dismiss') {
+      const body = await readBody(req);
+      const alertId = String(body.alertId || '').trim();
+      if (alertId) {
+        repo.dismissedSecurityAlerts = Array.isArray(repo.dismissedSecurityAlerts) ? repo.dismissedSecurityAlerts : [];
+        if (!repo.dismissedSecurityAlerts.includes(alertId)) repo.dismissedSecurityAlerts.push(alertId);
+        saveDB(db);
+      }
+      sendJSON(res, 200, { dismissed: repo.dismissedSecurityAlerts || [] });
+      return true;
+    }
+  }
+
+  if (sub.length >= 3 && sub[2] === 'advisories') {
+    const [ownerParam, repoParam] = sub;
+    const db = loadDB();
+    const { repo } = findRepo(db, ownerParam, repoParam);
+    if (!repo) {
+      sendJSON(res, 404, { error: 'Repository not found' });
+      return true;
+    }
+    repo.advisories = Array.isArray(repo.advisories) ? repo.advisories : [];
+    if (method === 'POST' && sub.length === 3) {
+      const body = await readBody(req);
+      const title = String(body.title || '').trim();
+      if (!title) {
+        sendJSON(res, 400, { error: 'Advisory title is required' });
+        return true;
+      }
+      const adv = {
+        id: `GHSA-${crypto.randomBytes(2).toString('hex')}-${crypto.randomBytes(2).toString('hex')}`,
+        title,
+        severity: ['critical', 'high', 'medium', 'low'].includes(body.severity) ? body.severity : 'medium',
+        description: String(body.description || '').trim(),
+        packageName: String(body.packageName || '').trim(),
+        patchedVersions: String(body.patchedVersions || '').trim(),
+        state: 'published',
+        author: db.currentUser || repo.owner,
+        createdAt: new Date().toISOString()
+      };
+      repo.advisories.unshift(adv);
+      saveDB(db);
+      sendJSON(res, 201, adv);
+      return true;
+    }
   }
 
   // POST /api/repos/:owner/:repo/fork
@@ -395,6 +565,10 @@ async function handle(req, res, url, parts, store) {
       createdAt: now,
       license: repo.license || null,
       files: { ...(repo.files || {}) },
+      branchTrees: JSON.parse(JSON.stringify(repo.branchTrees || {})),
+      branchBases: JSON.parse(JSON.stringify(repo.branchBases || {})),
+      branchHeads: { ...(repo.branchHeads || {}) },
+      gitObjects: repo.gitObjects ? JSON.parse(JSON.stringify(repo.gitObjects)) : undefined,
       commits: (repo.commits || []).map((c) => ({ ...c })),
       languages: { ...(repo.languages || {}) },
       releases: [],

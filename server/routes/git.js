@@ -1,8 +1,10 @@
 const crypto = require('crypto');
 const gitEngine = require('../lib/gitEngine');
+const { buildZip } = require('../lib/zipBuilder');
 const { triggerRepoWebhooks } = require('../lib/webhookEngine');
+const { pushNotification } = require('../lib/notify');
 
-const GIT_RESOURCES = new Set(['tree', 'blob', 'commits', 'branches', 'wiki', 'compare']);
+const GIT_RESOURCES = new Set(['tree', 'blob', 'raw', 'archive', 'commits', 'branches', 'wiki', 'compare']);
 
 function parseRoute(url, parts) {
   const rawParts = Array.isArray(parts)
@@ -142,6 +144,39 @@ async function handle(req, res, url, parts, store) {
     return true;
   }
 
+  if (route.resource === 'raw' && method === 'GET') {
+    const branch = route.rest[0] ? decodeURIComponent(route.rest[0]) : (searchParams.get('branch') || defaultBranch);
+    const filePath = normalizePath(route.rest.slice(1).map(decodeURIComponent).join('/') || searchParams.get('path') || '');
+    const filesMap = gitEngine.getBranchFiles(repo, branch);
+    if (!filePath || !Object.prototype.hasOwnProperty.call(filesMap, filePath)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return true;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
+    res.end(String(filesMap[filePath]));
+    return true;
+  }
+
+  if (route.resource === 'archive' && method === 'GET') {
+    const rawRef = route.rest[0] ? decodeURIComponent(route.rest[0]) : `${defaultBranch}.zip`;
+    const branch = rawRef.replace(/\.zip$/i, '') || defaultBranch;
+    const filesMap = gitEngine.getBranchFiles(repo, branch);
+    const prefix = `${repo.name}-${branch}`;
+    const entries = Object.entries(filesMap).map(([p, content]) => ({
+      path: `${prefix}/${p}`,
+      content: String(content ?? '')
+    }));
+    const zipBuf = buildZip(entries);
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${repo.name}-${branch}.zip"`,
+      'Content-Length': String(zipBuf.length)
+    });
+    res.end(zipBuf);
+    return true;
+  }
+
   if (route.resource === 'blob' && method === 'GET') {
     const rawPath = searchParams.get('path') || route.rest.map(decodeURIComponent).join('/');
     const filePath = normalizePath(rawPath);
@@ -171,6 +206,10 @@ async function handle(req, res, url, parts, store) {
   }
 
   if (route.resource === 'blob' && (method === 'PUT' || method === 'POST')) {
+    if (repo.archived) {
+      sendJSON(res, 403, { error: 'Repository is archived and read-only' });
+      return true;
+    }
     const body = await readBody(req);
     const rawPath = body.path || searchParams.get('path') || route.rest.map(decodeURIComponent).join('/');
     const filePath = normalizePath(rawPath);
@@ -184,6 +223,12 @@ async function handle(req, res, url, parts, store) {
     }
 
     const branch = body.branch || searchParams.get('branch') || searchParams.get('ref') || defaultBranch;
+    const protection = repo.branchProtection && repo.branchProtection[branch];
+    if (protection && protection.requirePullRequest) {
+      sendJSON(res, 409, { error: `Protected branch "${branch}": direct commits are blocked; open a pull request instead.` });
+      return true;
+    }
+
     const prevFiles = gitEngine.getBranchFiles(repo, branch);
     const existed = Object.prototype.hasOwnProperty.call(prevFiles, filePath);
     gitEngine.setBranchFile(repo, branch, filePath, body.content);
@@ -204,6 +249,14 @@ async function handle(req, res, url, parts, store) {
       pusher: { name: author },
       head_commit: commit
     });
+    pushNotification(db, {
+      repoFullName: repo.fullName,
+      title: `${author} committed ${sha}: ${message}`,
+      reason: 'push',
+      target: `#/${repo.owner}/${repo.name}/commit/${sha}`,
+      actor: author,
+      recipients: [repo.owner, ...(repo.watchedBy || [])]
+    });
     saveDB(db);
 
     sendJSON(res, 200, {
@@ -219,6 +272,37 @@ async function handle(req, res, url, parts, store) {
     return true;
   }
 
+  if (route.resource === 'blob' && method === 'DELETE') {
+    if (repo.archived) {
+      sendJSON(res, 403, { error: 'Repository is archived and read-only' });
+      return true;
+    }
+    const body = await readBody(req).catch(() => ({}));
+    const rawPath = (body && body.path) || searchParams.get('path') || route.rest.map(decodeURIComponent).join('/');
+    const filePath = normalizePath(rawPath);
+    const branch = (body && body.branch) || searchParams.get('branch') || searchParams.get('ref') || defaultBranch;
+    const protection = repo.branchProtection && repo.branchProtection[branch];
+    if (protection && protection.requirePullRequest) {
+      sendJSON(res, 409, { error: `Protected branch "${branch}": direct file deletion requires a pull request.` });
+      return true;
+    }
+    if (!isSafeRepoPath(filePath) || !gitEngine.deleteBranchFile(repo, branch, filePath)) {
+      sendJSON(res, 404, { error: `File "${filePath}" not found on branch "${branch}"` });
+      return true;
+    }
+    const now = new Date().toISOString();
+    const sha = crypto.randomBytes(4).toString('hex').slice(0, 7);
+    const author = db.currentUser || repo.owner;
+    const message = (body && body.message && String(body.message).trim()) || `Delete ${filePath}`;
+    const commit = { sha, message, author, branch, path: filePath, date: now };
+    repo.commits = Array.isArray(repo.commits) ? repo.commits : [];
+    repo.commits.unshift(commit);
+    repo.updatedAt = now;
+    saveDB(db);
+    sendJSON(res, 200, { deleted: true, path: filePath, branch, commit });
+    return true;
+  }
+
   if (route.resource === 'compare' && method === 'GET') {
     const base = searchParams.get('base') || defaultBranch;
     const head = searchParams.get('head') || defaultBranch;
@@ -228,6 +312,29 @@ async function handle(req, res, url, parts, store) {
   }
 
   if (route.resource === 'commits' && method === 'GET') {
+    if (route.rest.length === 1) {
+      const targetSha = decodeURIComponent(route.rest[0]).toLowerCase();
+      const commitsList = Array.isArray(repo.commits) ? repo.commits : [];
+      const commit = commitsList.find(c =>
+        String(c.sha || '').toLowerCase() === targetSha ||
+        String(c.gitSha || '').toLowerCase().startsWith(targetSha)
+      );
+      if (!commit) {
+        sendJSON(res, 404, { error: `Commit "${targetSha}" not found` });
+        return true;
+      }
+      const filesMap = gitEngine.getBranchFiles(repo, commit.branch || defaultBranch);
+      const filesChanged = commit.path && filesMap[commit.path] !== undefined
+        ? [{ path: commit.path, status: 'modified', ...gitEngine.computeUnifiedDiff('', String(filesMap[commit.path])) }]
+        : Object.keys(filesMap).slice(0, 3).map(p => ({
+            path: p,
+            status: 'modified',
+            ...gitEngine.computeUnifiedDiff('', String(filesMap[p]))
+          }));
+      sendJSON(res, 200, { owner: repo.owner, repo: repo.name, commit, filesChanged });
+      return true;
+    }
+
     const branch = searchParams.get('branch') || searchParams.get('ref') || defaultBranch;
     const pathFilter = normalizePath(searchParams.get('path') || '');
     const limitParam = parseInt(searchParams.get('limit') || '', 10);
@@ -281,6 +388,22 @@ async function handle(req, res, url, parts, store) {
     return true;
   }
 
+  if (route.resource === 'branches' && method === 'DELETE') {
+    const branchName = decodeURIComponent(route.rest.join('/') || searchParams.get('name') || '');
+    if (!branchName || branchName === defaultBranch) {
+      sendJSON(res, 400, { error: 'Cannot delete default branch' });
+      return true;
+    }
+    if (!gitEngine.deleteBranch(repo, branchName)) {
+      sendJSON(res, 404, { error: `Branch "${branchName}" not found` });
+      return true;
+    }
+    repo.updatedAt = new Date().toISOString();
+    saveDB(db);
+    sendJSON(res, 200, { deleted: true, name: branchName, branches: repo.branches });
+    return true;
+  }
+
   if (route.resource === 'wiki' && method === 'GET') {
     const pages = Array.isArray(repo.wiki) ? repo.wiki : [];
     const slug = searchParams.get('slug') || (route.rest[0] ? decodeURIComponent(route.rest[0]) : '');
@@ -321,6 +444,21 @@ async function handle(req, res, url, parts, store) {
     repo.updatedAt = now;
     saveDB(db);
     sendJSON(res, existingIdx !== -1 ? 200 : 201, { page, pages: repo.wiki });
+    return true;
+  }
+
+  if (route.resource === 'wiki' && method === 'DELETE') {
+    const slug = toSlug(decodeURIComponent(route.rest[0] || searchParams.get('slug') || ''));
+    repo.wiki = Array.isArray(repo.wiki) ? repo.wiki : [];
+    const before = repo.wiki.length;
+    repo.wiki = repo.wiki.filter(p => String(p.slug || '').toLowerCase() !== slug.toLowerCase());
+    if (repo.wiki.length === before) {
+      sendJSON(res, 404, { error: 'Wiki page not found' });
+      return true;
+    }
+    repo.updatedAt = new Date().toISOString();
+    saveDB(db);
+    sendJSON(res, 200, { deleted: true, pages: repo.wiki });
     return true;
   }
 

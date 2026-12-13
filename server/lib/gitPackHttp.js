@@ -844,6 +844,16 @@ async function handleGitPackHttp(req, res, url) {
         }
         const branch = u.ref.slice('refs/heads/'.length);
 
+        if (repo.archived) {
+          refResults.push({ ref: u.ref, ok: false, msg: 'repository is archived and read-only' });
+          continue;
+        }
+        const prot = repo.branchProtection && repo.branchProtection[branch];
+        if (prot && prot.requirePullRequest) {
+          refResults.push({ ref: u.ref, ok: false, msg: `protected branch hook declined: ${branch} requires a pull request` });
+          continue;
+        }
+
         if (u.newSha === ZERO_SHA) {
           if (branch === (repo.defaultBranch || 'main')) {
             refResults.push({ ref: u.ref, ok: false, msg: 'cannot delete default branch' });

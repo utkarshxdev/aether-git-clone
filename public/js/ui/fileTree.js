@@ -454,8 +454,20 @@ function bindGlobalHandlers() {
 
     const zipBtn = e.target.closest('[data-ft-download-zip]');
     if (zipBtn) {
-      const note = zipBtn.closest('.ft-menu')?.querySelector('[data-ft-clone-note]');
-      if (note) note.textContent = 'Archive download is a stub in local mode.';
+      const wrapper = zipBtn.closest('.ft-wrapper');
+      const state = readWidgetState(wrapper);
+      if (state) {
+        const curBranch = wrapper.querySelector('[data-ft-current-branch]')?.textContent?.trim() || state.defaultBranch || 'main';
+        const url = `/api/repos/${encodeURIComponent(state.owner)}/${encodeURIComponent(state.name)}/archive/${encodeURIComponent(curBranch)}.zip`;
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${state.name}-${curBranch}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        const note = zipBtn.closest('.ft-menu')?.querySelector('[data-ft-clone-note]');
+        if (note) note.textContent = `Downloading ${state.name}-${curBranch}.zip...`;
+      }
       return;
     }
 
@@ -555,9 +567,11 @@ export function renderFileTree(repo = {}, latestCommit = null) {
     items
   };
 
-  const httpsUrl = `https://github.com/${owner}/${name}.git`;
-  const sshUrl = `git@github.com:${owner}/${name}.git`;
-  const cliCmd = `gh repo clone ${owner}/${name}`;
+  const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'https://aether-git-clone.vercel.app';
+  const host = typeof window !== 'undefined' && window.location ? window.location.hostname : 'aether-git-clone.vercel.app';
+  const httpsUrl = `${origin}/${owner}/${name}.git`;
+  const sshUrl = `git@${host}:${owner}/${name}.git`;
+  const cliCmd = `git clone ${origin}/${owner}/${name}.git`;
   const encOwner = encodeURIComponent(owner);
   const encName = encodeURIComponent(name);
 
@@ -617,6 +631,8 @@ export function renderFileTree(repo = {}, latestCommit = null) {
             <span class="ft-kbd-hint">t</span>
           </div>
 
+          <a class="ft-btn" href="#/${esc(encOwner)}/${esc(encName)}/compare" title="Compare branches">${SVG.branch}<span>Compare</span></a>
+          <a class="ft-btn" href="#/${esc(encOwner)}/${esc(encName)}/blob/__new__" title="Create new file">+ Add file</a>
           <div class="ft-dropdown">
             <button type="button" class="ft-btn ft-btn-primary" data-ft-toggle="code" aria-haspopup="true">
               ${SVG.code}
@@ -639,7 +655,7 @@ export function renderFileTree(repo = {}, latestCommit = null) {
                     ${SVG.copy}
                   </button>
                 </div>
-                <span class="ft-status-note" data-ft-clone-note>Use Git or checkout with SVN using the web URL.</span>
+                <span class="ft-status-note" data-ft-clone-note>Use real terminal <code>git clone</code> / <code>git push</code> over HTTPS.</span>
               </div>
               <button type="button" class="ft-clone-action" data-ft-download-zip>
                 ${SVG.download}
@@ -660,7 +676,7 @@ export function renderFileTree(repo = {}, latestCommit = null) {
             <span class="ft-commit-msg">${esc(commitMessage)}</span>
           </div>
           <div class="ft-commit-right">
-            <span class="ft-sha">${esc(commitSha)}</span>
+            <a class="ft-sha" href="#/${esc(encOwner)}/${esc(encName)}/commit/${esc(encodeURIComponent(commitSha))}">${esc(commitSha)}</a>
             <span>${esc(timeAgo(commitDate))}</span>
             <a class="ft-commits-link" href="#/${esc(encOwner)}/${esc(encName)}/commits">
               ${SVG.history}

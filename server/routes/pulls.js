@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const defaultStore = require('../store');
 const gitEngine = require('../lib/gitEngine');
 const { triggerRepoWebhooks } = require('../lib/webhookEngine');
+const { pushNotification } = require('../lib/notify');
 
 function findRepo(db, owner, name) {
   const full = `${owner}/${name}`.toLowerCase();
@@ -114,6 +115,7 @@ async function handle(req, res, url, parts, store) {
         deletions,
         filesChanged,
         comments: [],
+        reviews: [],
         createdAt: now,
         updatedAt: now
       };
@@ -121,6 +123,14 @@ async function handle(req, res, url, parts, store) {
       if (!Array.isArray(db.pulls)) db.pulls = [];
       db.pulls.push(pr);
       await triggerRepoWebhooks(repoObj, 'pull_request', { action: 'opened', pull_request: pr, repository: { full_name: repoObj.fullName } });
+      pushNotification(db, {
+        repoFullName: repoObj.fullName,
+        title: `PR #${pr.number}: ${pr.title}`,
+        reason: 'pull_request',
+        target: `#/${repoObj.owner}/${repoObj.name}/pull/${pr.number}`,
+        actor: author,
+        recipients: [repoObj.owner, ...(repoObj.watchedBy || [])]
+      });
       saveDB(db);
       sendJSON(res, 201, pr);
       return true;
@@ -183,7 +193,19 @@ async function handle(req, res, url, parts, store) {
         return true;
       }
 
-      const mergeResult = gitEngine.threeWayMerge(repoObj, pr.base || 'main', pr.head);
+      const baseBranch = pr.base || 'main';
+      const protection = repoObj.branchProtection && repoObj.branchProtection[baseBranch];
+      if (protection && protection.requireReview) {
+        const approved = (pr.reviews || []).some(r => r.state === 'APPROVED');
+        if (!approved) {
+          sendJSON(res, 409, {
+            error: `Protected branch "${baseBranch}": at least 1 approving review is required before merging.`
+          });
+          return true;
+        }
+      }
+
+      const mergeResult = gitEngine.threeWayMerge(repoObj, baseBranch, pr.head);
       if (!mergeResult.ok) {
         sendJSON(res, 409, {
           error: `Merge conflict in ${mergeResult.conflicts.map(c => c.path).join(', ')}`,
@@ -193,26 +215,94 @@ async function handle(req, res, url, parts, store) {
       }
 
       const body = await readBody(req);
+      const mergeMethod = ['merge', 'squash', 'rebase'].includes(body.method) ? body.method : 'merge';
       const now = new Date().toISOString();
       const author = (typeof body.author === 'string' && body.author.trim()) || db.currentUser || pr.author || 'utkarsh';
       const sha = crypto.randomBytes(4).toString('hex').slice(0, 7);
-      const message = (typeof body.message === 'string' && body.message.trim())
-        || `Merge pull request #${pr.number} from ${pr.author || repoObj.owner}/${pr.head}`;
+      const defaultMsg = mergeMethod === 'squash'
+        ? `${pr.title} (#${pr.number})`
+        : mergeMethod === 'rebase'
+          ? `Rebase #${pr.number}: ${pr.title}`
+          : `Merge pull request #${pr.number} from ${pr.author || repoObj.owner}/${pr.head}`;
+      const message = (typeof body.message === 'string' && body.message.trim()) || defaultMsg;
 
-      const commit = { sha, message, author, branch: pr.base || 'main', date: now };
+      const commit = { sha, message, author, branch: baseBranch, date: now };
       if (!Array.isArray(repoObj.commits)) repoObj.commits = [];
       repoObj.commits.unshift(commit);
       repoObj.updatedAt = now;
 
       pr.state = 'merged';
+      pr.mergeMethod = mergeMethod;
       pr.mergedAt = now;
       pr.mergedBy = author;
       pr.mergeCommitSha = sha;
       pr.updatedAt = now;
 
       await triggerRepoWebhooks(repoObj, 'pull_request', { action: 'merged', pull_request: pr, repository: { full_name: repoObj.fullName } });
+      pushNotification(db, {
+        repoFullName: repoObj.fullName,
+        title: `${author} merged PR #${pr.number}: ${pr.title}`,
+        reason: 'pull_request_merge',
+        target: `#/${repoObj.owner}/${repoObj.name}/pull/${pr.number}`,
+        actor: author,
+        recipients: [repoObj.owner, pr.author, ...(repoObj.watchedBy || [])]
+      });
       saveDB(db);
       sendJSON(res, 200, pr);
+      return true;
+    }
+
+    // GET /api/repos/:owner/:repo/pulls/:num/patch -> Unified diff patch
+    if (segs.length === 7 && segs[6] === 'patch' && method === 'GET') {
+      const pr = findPull(db, repoObj.fullName, segs[5]);
+      if (!pr) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('Pull request not found');
+        return true;
+      }
+      const files = (pr.filesChanged || []).map(f =>
+        `diff --git a/${f.path} b/${f.path}\n--- a/${f.path}\n+++ b/${f.path}\n${f.patch || ''}`
+      ).join('\n\n');
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(files || 'No diff changes\n');
+      return true;
+    }
+
+    // POST /api/repos/:owner/:repo/pulls/:num/reviews
+    if (segs.length === 7 && segs[6] === 'reviews' && method === 'POST') {
+      const pr = findPull(db, repoObj.fullName, segs[5]);
+      if (!pr) {
+        sendJSON(res, 404, { error: 'Pull request not found' });
+        return true;
+      }
+      const body = await readBody(req);
+      const state = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'].includes(String(body.state || '').toUpperCase())
+        ? String(body.state).toUpperCase()
+        : 'COMMENTED';
+      const now = new Date().toISOString();
+      const author = db.currentUser || body.author || 'utkarsh';
+      const review = {
+        id: id('rev'),
+        author,
+        state,
+        body: typeof body.body === 'string' ? body.body.trim() : '',
+        path: typeof body.path === 'string' ? body.path : null,
+        line: typeof body.line === 'number' ? body.line : null,
+        createdAt: now
+      };
+      if (!Array.isArray(pr.reviews)) pr.reviews = [];
+      pr.reviews.push(review);
+      pr.updatedAt = now;
+      pushNotification(db, {
+        repoFullName: repoObj.fullName,
+        title: `${author} reviewed PR #${pr.number} (${state.toLowerCase().replace('_', ' ')})`,
+        reason: 'review_requested',
+        target: `#/${repoObj.owner}/${repoObj.name}/pull/${pr.number}`,
+        actor: author,
+        recipients: [pr.author, repoObj.owner]
+      });
+      saveDB(db);
+      sendJSON(res, 201, review);
       return true;
     }
 

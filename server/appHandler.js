@@ -20,23 +20,42 @@ const PUBLIC_POST_PATHS = new Set([
   '/api/auth/logout'
 ]);
 
-function isRepoOwnerOnlyMutation(method, parts) {
+function isRepoAdminOnlyMutation(method, parts) {
   if (parts[0] !== 'api' || parts[1] !== 'repos' || parts.length < 4) return false;
   if (parts.length === 4 && (method === 'PATCH' || method === 'DELETE')) return true;
   const sub = parts[4];
-  if (sub === 'blob' && method === 'PUT') return true;
-  if (sub === 'branches' && method === 'POST') return true;
-  if (sub === 'releases' && method === 'POST') return true;
-  if (sub === 'wiki' && method === 'POST') return true;
+  if (sub === 'collaborators' && (method === 'POST' || method === 'DELETE')) return true;
+  if (sub === 'protection' && (method === 'PUT' || method === 'POST' || method === 'DELETE')) return true;
   if (sub === 'webhooks' && (method === 'POST' || method === 'DELETE')) return true;
+  if (sub === 'security' && method === 'POST') return true;
+  if (sub === 'advisories' && (method === 'POST' || method === 'PATCH')) return true;
+  return false;
+}
+
+function isRepoWriteMutation(method, parts) {
+  if (parts[0] !== 'api' || parts[1] !== 'repos' || parts.length < 5) return false;
+  const sub = parts[4];
+  if (sub === 'blob' && (method === 'PUT' || method === 'POST' || method === 'DELETE')) return true;
+  if (sub === 'branches' && (method === 'POST' || method === 'DELETE')) return true;
+  if (sub === 'releases' && method === 'POST') return true;
+  if (sub === 'wiki' && (method === 'POST' || method === 'DELETE')) return true;
   if (sub === 'pulls' && parts[6] === 'merge' && method === 'POST') return true;
+  return false;
+}
+
+function isRepoOwnerOrCollaborator(repo, authUser) {
+  if (!repo || !authUser) return false;
+  if (repo.owner.toLowerCase() === authUser.login.toLowerCase()) return true;
+  if (Array.isArray(repo.collaborators)) {
+    return repo.collaborators.some(c => String(c).toLowerCase() === authUser.login.toLowerCase());
+  }
   return false;
 }
 
 function canReadRepo(repo, authUser) {
   if (!repo) return false;
   if (repo.visibility !== 'private') return true;
-  return Boolean(authUser && repo.owner.toLowerCase() === authUser.login.toLowerCase());
+  return isRepoOwnerOrCollaborator(repo, authUser);
 }
 
 async function handleApiRequest(req, res, url, parts) {
@@ -76,9 +95,14 @@ async function handleApiRequest(req, res, url, parts) {
     if (targetRepo && !canReadRepo(targetRepo, authUser)) {
       return store.sendJSON(res, 404, { error: 'Repository not found' });
     }
-    if (targetRepo && isRepoOwnerOnlyMutation(method, parts)) {
+    if (targetRepo && isRepoAdminOnlyMutation(method, parts)) {
       if (!authUser || targetRepo.owner.toLowerCase() !== authUser.login.toLowerCase()) {
-        return store.sendJSON(res, 403, { error: `Forbidden: only @${targetRepo.owner} can modify this repository` });
+        return store.sendJSON(res, 403, { error: `Forbidden: only @${targetRepo.owner} can manage repository settings` });
+      }
+    }
+    if (targetRepo && isRepoWriteMutation(method, parts)) {
+      if (!isRepoOwnerOrCollaborator(targetRepo, authUser)) {
+        return store.sendJSON(res, 403, { error: `Forbidden: write access to @${targetRepo.owner}/${targetRepo.name} required` });
       }
     }
   }

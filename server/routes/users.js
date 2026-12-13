@@ -1,4 +1,5 @@
 const defaultStore = require('../store');
+const { pushNotification } = require('../lib/notify');
 
 const EXT_LANGUAGES = {
   js: 'JavaScript',
@@ -123,8 +124,63 @@ async function handle(req, res, url, parts, store) {
       repos,
       starredRepos,
       orgs,
+      isFollowing: Boolean(db.currentUser && Array.isArray(user.followerLogins) && user.followerLogins.includes(db.currentUser)),
       contributions: { total: totalContributions, days }
     });
+    return true;
+  }
+
+  // POST /api/users/:login/follow
+  if (method === 'POST' && segs[0] === 'users' && segs.length === 3 && segs[2] === 'follow') {
+    const login = decodeURIComponent(segs[1]);
+    const db = loadDB();
+    const target = (db.users || []).find(u => u.login.toLowerCase() === login.toLowerCase());
+    if (!target) {
+      sendJSON(res, 404, { error: 'User not found' });
+      return true;
+    }
+    const actorLogin = db.currentUser || 'utkarsh';
+    const actorUser = (db.users || []).find(u => u.login.toLowerCase() === actorLogin.toLowerCase());
+    if (!Array.isArray(target.followerLogins)) target.followerLogins = [];
+    const idx = target.followerLogins.findIndex(x => x.toLowerCase() === actorLogin.toLowerCase());
+    let following;
+    if (idx >= 0) {
+      target.followerLogins.splice(idx, 1);
+      target.followers = Math.max(0, (target.followers || 1) - 1);
+      if (actorUser) actorUser.following = Math.max(0, (actorUser.following || 1) - 1);
+      following = false;
+    } else {
+      target.followerLogins.push(actorLogin);
+      target.followers = (target.followers || 0) + 1;
+      if (actorUser) actorUser.following = (actorUser.following || 0) + 1;
+      following = true;
+      pushNotification(db, {
+        repoFullName: `@${target.login}`,
+        title: `${actorLogin} started following you`,
+        reason: 'follow',
+        target: `#/${actorLogin}`,
+        actor: actorLogin,
+        recipients: [target.login]
+      });
+    }
+    saveDB(db);
+    sendJSON(res, 200, { following, followers: target.followers });
+    return true;
+  }
+
+  // PUT /api/me/pinned -> Update current user's pinned repository names
+  if (method === 'PUT' && segs[0] === 'me' && segs[1] === 'pinned') {
+    const body = await readBody(req);
+    const pinned = Array.isArray(body.pinned) ? body.pinned.slice(0, 6).map(String) : [];
+    const db = loadDB();
+    const user = (db.users || []).find(u => u.login.toLowerCase() === (db.currentUser || '').toLowerCase());
+    if (!user) {
+      sendJSON(res, 404, { error: 'User not found' });
+      return true;
+    }
+    user.pinned = pinned;
+    saveDB(db);
+    sendJSON(res, 200, { pinned: user.pinned });
     return true;
   }
 
@@ -259,12 +315,70 @@ async function handle(req, res, url, parts, store) {
       description: typeof body.description === 'string' ? body.description.trim() : '',
       language: (typeof body.language === 'string' && body.language.trim()) || inferLanguage(filename),
       content: String(content),
+      files: Array.isArray(body.files)
+        ? body.files.map(f => ({ filename: String(f.filename || filename), content: String(f.content ?? '') }))
+        : [{ filename, content: String(content) }],
+      visibility: body.visibility === 'secret' ? 'secret' : 'public',
+      stars: 0,
+      starredBy: [],
       createdAt: new Date().toISOString()
     };
 
     db.gists.unshift(newGist);
     saveDB(db);
     sendJSON(res, 201, newGist);
+    return true;
+  }
+
+  // POST /api/gists/:id/star, PATCH /api/gists/:id, DELETE /api/gists/:id
+  if (segs[0] === 'gists' && segs.length === 3 && segs[2] === 'star' && method === 'POST') {
+    const db = loadDB();
+    const gist = (db.gists || []).find(g => g.id === decodeURIComponent(segs[1]));
+    if (!gist) { sendJSON(res, 404, { error: 'Gist not found' }); return true; }
+    const actor = db.currentUser || 'utkarsh';
+    gist.starredBy = Array.isArray(gist.starredBy) ? gist.starredBy : [];
+    const idx = gist.starredBy.indexOf(actor);
+    if (idx >= 0) {
+      gist.starredBy.splice(idx, 1);
+      gist.stars = Math.max(0, (gist.stars || 1) - 1);
+    } else {
+      gist.starredBy.push(actor);
+      gist.stars = (gist.stars || 0) + 1;
+    }
+    saveDB(db);
+    sendJSON(res, 200, { starred: idx < 0, stars: gist.stars });
+    return true;
+  }
+
+  if (segs[0] === 'gists' && segs.length === 2 && (method === 'PATCH' || method === 'DELETE')) {
+    const db = loadDB();
+    const idx = (db.gists || []).findIndex(g => g.id === decodeURIComponent(segs[1]));
+    if (idx === -1) { sendJSON(res, 404, { error: 'Gist not found' }); return true; }
+    const gist = db.gists[idx];
+    if (db.currentUser && gist.owner.toLowerCase() !== db.currentUser.toLowerCase()) {
+      sendJSON(res, 403, { error: 'Forbidden: only the gist owner can modify it' });
+      return true;
+    }
+    if (method === 'DELETE') {
+      db.gists.splice(idx, 1);
+      saveDB(db);
+      sendJSON(res, 200, { deleted: true });
+      return true;
+    }
+    const body = await readBody(req);
+    if (typeof body.description === 'string') gist.description = body.description.trim();
+    if (typeof body.filename === 'string' && body.filename.trim()) gist.filename = body.filename.trim();
+    if (typeof body.content === 'string') {
+      gist.content = body.content;
+      gist.files = [{ filename: gist.filename, content: body.content }];
+    }
+    if (Array.isArray(body.files) && body.files.length > 0) {
+      gist.files = body.files.map(f => ({ filename: String(f.filename || 'file.txt'), content: String(f.content ?? '') }));
+      gist.filename = gist.files[0].filename;
+      gist.content = gist.files[0].content;
+    }
+    saveDB(db);
+    sendJSON(res, 200, gist);
     return true;
   }
 

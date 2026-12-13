@@ -3,7 +3,10 @@ import { renderHome } from '../pages/home.js';
 import { renderRepoCode } from '../pages/repoCode.js';
 import { renderRepoBlob } from '../pages/repoBlob.js';
 import { renderRepoCommits } from '../pages/repoCommits.js';
+import { renderCommitDetail } from '../pages/commitDetail.js';
 import { renderRepoBranches } from '../pages/repoBranches.js';
+import { renderCompare } from '../pages/compare.js';
+import { renderSecurity } from '../pages/security.js';
 import { renderIssues } from '../pages/issues.js';
 import { renderIssueDetail } from '../pages/issueDetail.js';
 import { renderPulls } from '../pages/pulls.js';
@@ -77,7 +80,10 @@ async function route() {
     if (tab === 'code' || parts.length === 2) return await renderRepoCode(main, owner, repo);
     if (tab === 'blob') return await renderRepoBlob(main, owner, repo, parts.slice(3).join('/'));
     if (tab === 'commits') return await renderRepoCommits(main, owner, repo);
+    if (tab === 'commit' && parts[3]) return await renderCommitDetail(main, owner, repo, parts[3]);
     if (tab === 'branches') return await renderRepoBranches(main, owner, repo);
+    if (tab === 'compare') return await renderCompare(main, owner, repo, parts.slice(3).join('/'));
+    if (tab === 'security') return await renderSecurity(main, owner, repo);
     if (tab === 'issues' && parts[3] === 'new') return await renderNewIssue(main, owner, repo);
     if (tab === 'issues' && parts[3]) return await renderIssueDetail(main, owner, repo, parts[3]);
     if (tab === 'issues') return await renderIssues(main, owner, repo);
@@ -105,4 +111,13 @@ window.addEventListener('gh-auth-changed', async () => {
 window.addEventListener('gh-auth-required', () => openAuthModal('login'));
 window.addEventListener('hashchange', route);
 window.addEventListener('DOMContentLoaded', route);
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
+    const searchEl = document.querySelector('#header-mount input[type="search"], #header-mount input');
+    if (searchEl) {
+      e.preventDefault();
+      searchEl.focus();
+    }
+  }
+});
 route();

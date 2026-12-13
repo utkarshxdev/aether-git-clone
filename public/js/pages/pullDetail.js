@@ -440,7 +440,12 @@ function renderMergePanel(pr, owner, repo, mergeDraftMsg) {
           aria-label="Merge commit message"
         />
         <div class="pr-merge-btn-row">
-          <span class="text-small text-muted">Creates a merge commit on <code>${esc(pr.base || 'main')}</code></span>
+          <select class="select" id="pr-merge-method" aria-label="Merge method">
+            <option value="merge">Create a merge commit</option>
+            <option value="squash">Squash and merge</option>
+            <option value="rebase">Rebase and merge</option>
+          </select>
+          <a class="btn btn-sm" href="${esc(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(pr.repo?.split('/')[1] || '')}/pulls/${pr.number}/patch`)}" target="_blank" rel="noopener">.patch</a>
           <button type="button" class="btn btn-primary" id="pr-merge-btn" data-action="merge-pr">
             ${icon('pr', 16)}
             <span>Merge pull request</span>
@@ -513,17 +518,49 @@ export async function renderPullDetail(el, owner, repo, num) {
     if (activeTab === 'files') {
       tabBodyHtml = `
         <div class="pr-files-panel">
+          ${pr.state === 'open' ? `
+            <form id="pr-review-form" class="gh-card mb-3">
+              <div class="gh-card-header flex items-center justify-between">
+                <strong>Review changes</strong>
+                <a class="text-small" href="${esc(prBase)}/patch" target="_blank" rel="noopener">View raw .diff</a>
+              </div>
+              <div class="gh-card-body">
+                <textarea class="textarea w-full mb-2" id="pr-review-body" rows="2" placeholder="Leave a review summary..."></textarea>
+                <div class="flex items-center gap-3" style="flex-wrap:wrap">
+                  <label class="text-small"><input type="radio" name="pr-rev-state" value="COMMENTED" checked /> Comment</label>
+                  <label class="text-small" style="color:#3fb950"><input type="radio" name="pr-rev-state" value="APPROVED" /> Approve</label>
+                  <label class="text-small" style="color:#f85149"><input type="radio" name="pr-rev-state" value="CHANGES_REQUESTED" /> Request changes</label>
+                  <button type="submit" class="btn btn-primary btn-sm" style="margin-left:auto">Submit review</button>
+                </div>
+              </div>
+            </form>
+          ` : ''}
           ${renderDiff(filesChanged)}
         </div>
       `;
     } else {
+      const reviews = Array.isArray(pr.reviews) ? pr.reviews : [];
+      const reviewItems = reviews.map(r => {
+        const badgeColor = r.state === 'APPROVED' ? '#238636' : r.state === 'CHANGES_REQUESTED' ? '#da3633' : '#30363d';
+        const label = r.state === 'APPROVED' ? 'approved these changes' : r.state === 'CHANGES_REQUESTED' ? 'requested changes' : 'reviewed';
+        return `
+          <div class="timeline-item timeline-item--event">
+            <span class="timeline-badge" style="background:${badgeColor};color:#ffffff;border-color:#0d1117;">${icon(r.state === 'APPROVED' ? 'check' : 'comment', 14)}</span>
+            <div style="flex:1">
+              <a href="#/${encodeURIComponent(r.author || '')}"><strong>@${esc(r.author || 'reviewer')}</strong></a> ${label} <span>${esc(timeAgo(r.createdAt))}</span>
+              ${r.body ? `<div class="comment-box mt-2"><div class="comment-body">${renderMarkdown(r.body)}</div></div>` : ''}
+            </div>
+          </div>
+        `;
+      });
       const timelineItems = [
         renderCommentCard(
           { author: pr.author, body: pr.body, createdAt: pr.createdAt },
           pr.author,
           true
         ),
-        ...comments.map((c) => renderCommentCard(c, pr.author, false))
+        ...comments.map((c) => renderCommentCard(c, pr.author, false)),
+        ...reviewItems
       ];
 
       if (pr.state === 'merged') {
@@ -799,9 +836,10 @@ export async function renderPullDetail(el, owner, repo, num) {
         if (label) label.textContent = 'Merging...';
         try {
           const message = (el.querySelector('#pr-merge-message')?.value || mergeMsgDraft || '').trim();
+          const method = el.querySelector('#pr-merge-method')?.value || 'merge';
           pr = await api(`${prBase}/merge`, {
             method: 'POST',
-            body: { message }
+            body: { message, method }
           });
           toast(`Pull request #${pr.number} merged!`, 'success');
           render();
@@ -845,6 +883,28 @@ export async function renderPullDetail(el, owner, repo, num) {
     if (commentInput) {
       commentInput.addEventListener('input', (e) => {
         commentDraft = e.target.value;
+      });
+    }
+
+    const reviewForm = el.querySelector('#pr-review-form');
+    if (reviewForm) {
+      reviewForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const revState = reviewForm.querySelector('input[name="pr-rev-state"]:checked')?.value || 'COMMENTED';
+        const revBody = reviewForm.querySelector('#pr-review-body')?.value.trim() || '';
+        try {
+          const created = await api(`${prBase}/reviews`, {
+            method: 'POST',
+            body: { state: revState, body: revBody }
+          });
+          if (!Array.isArray(pr.reviews)) pr.reviews = [];
+          pr.reviews.push(created);
+          activeTab = 'conversation';
+          toast(`Submitted review (${revState.toLowerCase().replace('_', ' ')})`, 'success');
+          render();
+        } catch (err) {
+          toast(err?.message || 'Failed to submit review', 'error');
+        }
       });
     }
 

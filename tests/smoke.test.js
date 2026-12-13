@@ -20,9 +20,12 @@ function req(method, urlPath, body = null, token = '') {
       }
     };
     const r = http.request(BASE + urlPath, opts, (res) => {
-      let data = '';
-      res.on('data', c => { data += c; });
-      res.on('end', () => resolve({ status: res.statusCode, body: data }));
+      const chunks = [];
+      res.on('data', c => { chunks.push(c); });
+      res.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        resolve({ status: res.statusCode, body: buf.toString('utf8'), buf });
+      });
     });
     r.on('error', reject);
     if (payload) r.write(payload);
@@ -177,6 +180,55 @@ async function waitForServer(retries = 25) {
     execFileSync('git', ['-C', engineClone, 'pull', '--ff-only', 'origin', 'main'], { stdio: 'pipe', env: gitEnv });
     assert(fs.existsSync(path.join(engineClone, 'web-edited.txt')), 'Pulled web-edited.txt missing!');
     console.log('OK Real `git commit` + `git push` + fresh re-clone + `git pull` over pure-JS Smart HTTP succeeded');
+
+    // Archive ZIP download & Raw endpoint & Commit detail
+    const zipRes = await req('GET', '/api/repos/alice/engine/archive/main.zip');
+    assert.strictEqual(zipRes.status, 200);
+    assert.strictEqual(zipRes.buf.subarray(0, 2).toString('ascii'), 'PK', 'Archive must start with PK zip signature');
+    const rawRes = await req('GET', '/api/repos/alice/engine/raw/main/math.js');
+    assert.strictEqual(rawRes.status, 200);
+    assert(rawRes.body.includes('a - b'), 'Raw file mismatch');
+    const latestSha = pushedCommits.commits[0].sha;
+    const commitDetRes = await req('GET', `/api/repos/alice/engine/commits/${latestSha}`);
+    assert.strictEqual(commitDetRes.status, 200);
+
+    // Security Scanner + Advisory
+    assert.strictEqual((await req('PUT', '/api/repos/alice/engine/blob?branch=main', {
+      path: 'leak.js', content: 'const k = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWx";\nconst direct = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz";\n'
+    }, aliceToken)).status, 200);
+    const secRes = JSON.parse((await req('GET', '/api/repos/alice/engine/security')).body);
+    assert(secRes.openAlertCount >= 1, 'Security scanner should detect exposed ghp_ token');
+    assert.strictEqual((await req('POST', '/api/repos/alice/engine/advisories', {
+      title: 'Test Advisory', severity: 'high', packageName: 'engine'
+    }, aliceToken)).status, 201);
+
+    // Watch, Follow, Pins, Gists
+    assert.strictEqual((await req('POST', '/api/repos/alice/engine/watch', {}, bobToken)).status, 200);
+    const folRes = await req('POST', '/api/users/alice/follow', {}, bobToken);
+    assert.strictEqual(folRes.status, 200);
+    assert.strictEqual(JSON.parse(folRes.body).following, true);
+    assert.strictEqual((await req('PUT', '/api/me/pinned', { pinned: ['engine'] }, aliceToken)).status, 200);
+    const gistRes = await req('POST', '/api/gists', {
+      filename: 'a.js', content: 'console.log(1);',
+      files: [{ filename: 'a.js', content: 'console.log(1);' }, { filename: 'b.txt', content: 'hi' }]
+    }, aliceToken);
+    assert.strictEqual(gistRes.status, 201);
+    const gid = JSON.parse(gistRes.body).id;
+    assert.strictEqual((await req('POST', `/api/gists/${gid}/star`, {}, bobToken)).status, 200);
+
+    // Collaborator + Branch Protection + PR Review + Squash Merge
+    assert.strictEqual((await req('POST', '/api/repos/alice/engine/collaborators', { login: 'bob' }, aliceToken)).status, 200);
+    assert.strictEqual((await req('PUT', '/api/repos/alice/engine/blob?branch=main', { path: 'collab.txt', content: 'bob was here\n' }, bobToken)).status, 200);
+    assert.strictEqual((await req('POST', '/api/repos/alice/engine/branches', { name: 'prot-pr', from: 'main' }, aliceToken)).status, 201);
+    assert.strictEqual((await req('PUT', '/api/repos/alice/engine/blob?branch=prot-pr', { path: 'prot.txt', content: 'safe\n' }, aliceToken)).status, 200);
+    assert.strictEqual((await req('PUT', '/api/repos/alice/engine/protection/main', { requirePullRequest: true, requireReview: true }, aliceToken)).status, 200);
+    assert.strictEqual((await req('PUT', '/api/repos/alice/engine/blob?branch=main', { path: 'blocked.txt', content: 'nope' }, aliceToken)).status, 409);
+
+    const protPr = JSON.parse((await req('POST', '/api/repos/alice/engine/pulls', { title: 'Protected PR', head: 'prot-pr', base: 'main' }, aliceToken)).body);
+    assert.strictEqual((await req('POST', `/api/repos/alice/engine/pulls/${protPr.number}/merge`, { method: 'squash' }, aliceToken)).status, 409);
+    assert.strictEqual((await req('POST', `/api/repos/alice/engine/pulls/${protPr.number}/reviews`, { state: 'APPROVED', body: 'LGTM!' }, bobToken)).status, 201);
+    assert.strictEqual((await req('POST', `/api/repos/alice/engine/pulls/${protPr.number}/merge`, { method: 'squash' }, aliceToken)).status, 200);
+    console.log('OK ZIP archive, raw, commit view, security scan, follow/watch/pins, gists, collaborators, branch protection & PR reviews');
 
     console.log('ALL FULL-FEATURE GITHUB CLONE TESTS PASS');
   } finally {

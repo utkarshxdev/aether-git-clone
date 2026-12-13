@@ -593,7 +593,7 @@ export async function renderRepoCommits(el, owner, repo) {
                 const relTime = timeAgo(iso);
                 const fullTime = iso ? new Date(iso).toLocaleString() : 'Unknown time';
                 const { subject, body } = splitCommitMessage(commit.message);
-                const browseHref = `${repoHref}?ref=${encodeURIComponent(fullSha)}`;
+                const browseHref = `#/${esc(encOwner)}/${esc(encRepo)}/commit/${encodeURIComponent(fullSha)}`;
                 const authorHref = `#/${encodeURIComponent(author)}`;
 
                 return `

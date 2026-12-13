@@ -1,4 +1,5 @@
 const defaultStore = require('../store');
+const { pushNotification } = require('../lib/notify');
 
 const LABEL_COLORS = {
   bug: '#d73a4a',
@@ -163,6 +164,14 @@ async function handle(req, res, url, parts, store) {
       };
 
       db.issues.push(issue);
+      pushNotification(db, {
+        repoFullName: canonicalRepo,
+        title: `Issue #${issue.number}: ${issue.title}`,
+        reason: 'author',
+        target: `#/${repo.owner}/${repo.name}/issues/${issue.number}`,
+        actor: issue.author,
+        recipients: [repo.owner, ...(repo.watchedBy || [])]
+      });
       saveDB(db);
       sendJSON(res, 201, issue);
       return true;

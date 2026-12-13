@@ -48,6 +48,31 @@ function setBranchFile(repo, branch, filePath, content) {
   }
 }
 
+function deleteBranchFile(repo, branch, filePath) {
+  ensureBranchTrees(repo);
+  const b = branch || getDefaultBranch(repo);
+  if (!repo.branchTrees[b]) return false;
+  if (!Object.prototype.hasOwnProperty.call(repo.branchTrees[b], filePath)) return false;
+  delete repo.branchTrees[b][filePath];
+  if (b === getDefaultBranch(repo)) {
+    repo.files = repo.branchTrees[b];
+  }
+  return true;
+}
+
+function deleteBranch(repo, branch) {
+  ensureBranchTrees(repo);
+  const def = getDefaultBranch(repo);
+  if (!branch || branch === def) return false;
+  const idx = (repo.branches || []).indexOf(branch);
+  if (idx === -1 && !repo.branchTrees[branch]) return false;
+  if (idx !== -1) repo.branches.splice(idx, 1);
+  delete repo.branchTrees[branch];
+  if (repo.branchBases) delete repo.branchBases[branch];
+  if (repo.branchHeads) delete repo.branchHeads[branch];
+  return true;
+}
+
 function createBranchFrom(repo, newBranch, fromBranch) {
   ensureBranchTrees(repo);
   const src = fromBranch || getDefaultBranch(repo);
@@ -220,6 +245,8 @@ module.exports = {
   ensureBranchTrees,
   getBranchFiles,
   setBranchFile,
+  deleteBranchFile,
+  deleteBranch,
   createBranchFrom,
   computeUnifiedDiff,
   compareBranches,

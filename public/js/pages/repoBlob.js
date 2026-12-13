@@ -395,11 +395,14 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
     </div>
   `;
 
+  const isNewFileMode = cleanPath === '__new__';
   const [repoResult, blobResult] = await Promise.allSettled([
     api(repoApiBase),
-    cleanPath
-      ? api(`${repoApiBase}/blob?path=${encodeURIComponent(cleanPath)}`)
-      : Promise.reject(new Error('No file path specified'))
+    isNewFileMode
+      ? Promise.resolve({ path: 'new-file.js', name: 'new-file.js', content: '', branch: null })
+      : (cleanPath
+          ? api(`${repoApiBase}/blob?path=${encodeURIComponent(cleanPath)}`)
+          : Promise.reject(new Error('No file path specified')))
   ]);
 
   if (repoResult.status === 'rejected') {
@@ -430,11 +433,11 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
 
   let blobData = blobResult.value;
   let currentContent = String(blobData.content ?? '');
-  let currentPath = blobData.path || cleanPath;
-  let fileName = blobData.name || currentPath.split('/').pop() || 'file';
+  let currentPath = isNewFileMode ? 'new-file.js' : (blobData.path || cleanPath);
+  let fileName = isNewFileMode ? 'new-file.js' : (blobData.name || currentPath.split('/').pop() || 'file');
   let currentBranch = blobData.branch || repoData.defaultBranch || 'main';
   let lastCommit = blobData.lastCommit || (Array.isArray(repoData.commits) ? repoData.commits[0] : null);
-  let isEditing = false;
+  let isEditing = isNewFileMode;
   let isPreview = false;
   let isSaving = false;
   let saveError = '';
@@ -490,6 +493,9 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
       `
       : `
         ${modeButtonsHtml}
+        <a class="btn btn-sm" href="/api/repos/${esc(encOwner)}/${esc(encRepo)}/raw/${encodeURIComponent(currentBranch)}/${encodeURIComponent(currentPath).replace(/%2F/g, '/')}" target="_blank" rel="noopener">
+          <span>Raw</span>
+        </a>
         <button type="button" class="btn btn-sm" data-blob-copy title="Copy file contents">
           ${icon('copy', 14)}
           <span data-blob-copy-label>Copy</span>
@@ -498,12 +504,21 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
           ${icon('edit', 14)}
           <span>Edit</span>
         </button>
+        <button type="button" class="btn btn-danger btn-sm" data-blob-delete title="Delete this file">
+          ${icon('trash', 14)}
+        </button>
       `;
 
     let bodyHtml = '';
     if (isEditing) {
       bodyHtml = `
         <div class="blob-editor-wrap">
+          ${isNewFileMode ? `
+            <div style="padding:12px 16px;border-bottom:1px solid #30363d;background:#161b22;display:flex;align-items:center;gap:8px">
+              <label class="text-small text-muted" for="blob-new-path">File path:</label>
+              <input class="input mono" style="flex:1" id="blob-new-path" value="${esc(currentPath)}" placeholder="src/example.js" required />
+            </div>
+          ` : ''}
           <textarea
             class="blob-editor-textarea"
             data-blob-textarea
@@ -599,6 +614,22 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
       });
     }
 
+    const delBtn = container.querySelector('[data-blob-delete]');
+    if (delBtn) {
+      delBtn.addEventListener('click', async () => {
+        try {
+          await api(`${repoApiBase}/blob?branch=${encodeURIComponent(currentBranch)}&path=${encodeURIComponent(currentPath)}`, {
+            method: 'DELETE',
+            body: { path: currentPath, branch: currentBranch, message: `Delete ${currentPath}` }
+          });
+          toast(`Deleted ${currentPath}`, 'info');
+          window.location.hash = `#/${encOwner}/${encRepo}`;
+        } catch (err) {
+          toast(err.message || 'Failed to delete file', 'error');
+        }
+      });
+    }
+
     const editBtn = container.querySelector('[data-blob-edit]');
     if (editBtn) {
       editBtn.addEventListener('click', () => {
@@ -671,7 +702,8 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
         if (isSaving) return;
 
         const nextContent = textarea ? textarea.value : currentContent;
-        const message = (commitInput?.value || '').trim() || `Update ${fileName}`;
+        const targetPath = isNewFileMode ? (container.querySelector('#blob-new-path')?.value.trim() || currentPath) : currentPath;
+        const message = (commitInput?.value || '').trim() || `${isNewFileMode ? 'Create' : 'Update'} ${targetPath}`;
 
         isSaving = true;
         saveError = '';
@@ -686,7 +718,7 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
           const updated = await api(`${repoApiBase}/blob`, {
             method: 'PUT',
             body: {
-              path: currentPath,
+              path: targetPath,
               content: nextContent,
               message,
               branch: currentBranch
@@ -695,8 +727,8 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
 
           blobData = { ...blobData, ...updated };
           currentContent = typeof updated.content === 'string' ? updated.content : nextContent;
-          currentPath = updated.path || currentPath;
-          fileName = updated.name || fileName;
+          currentPath = updated.path || targetPath;
+          fileName = updated.name || currentPath.split('/').pop() || fileName;
           currentBranch = updated.branch || currentBranch;
           if (updated.commit) {
             lastCommit = updated.commit;
@@ -705,6 +737,10 @@ export async function renderRepoBlob(el, owner, repo, filePath) {
           isEditing = false;
           isPreview = false;
           toast(`Saved ${fileName}`, 'success');
+          if (isNewFileMode) {
+            window.location.hash = `#/${encOwner}/${encRepo}/blob/${encodeURIComponent(currentPath).replace(/%2F/g, '/')}`;
+            return;
+          }
           renderView();
         } catch (err) {
           saveError = err.message || 'Failed to save file changes';
