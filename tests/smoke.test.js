@@ -134,20 +134,56 @@ async function waitForServer(retries = 25) {
     assert(aliceProf.contributions && aliceProf.contributions.total >= 4);
     console.log(`OK Real profile contributions=${aliceProf.contributions.total}`);
 
-    // Real local git clone over Smart HTTP!
+    // Real local git clone & push over pure-JS Smart HTTP!
+    const gitEnv = { ...process.env, http_proxy: '', https_proxy: '', HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', all_proxy: '' };
     const cloneDest = path.join(DATA_DIR, 'tmp-clone');
     fs.rmSync(cloneDest, { recursive: true, force: true });
-    execFileSync('git', ['clone', `http://localhost:${PORT}/utkarsh/aether-zero.git`, cloneDest], {
-      stdio: 'pipe',
-      env: { ...process.env, http_proxy: '', https_proxy: '', HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', all_proxy: '' }
-    });
+    execFileSync('git', ['clone', `http://localhost:${PORT}/utkarsh/aether-zero.git`, cloneDest], { stdio: 'pipe', env: gitEnv });
     assert(fs.existsSync(path.join(cloneDest, 'README.md')), 'Cloned README.md missing!');
-    console.log('OK Real `git clone` over Smart HTTP succeeded');
+    console.log('OK Real `git clone` over pure-JS Smart HTTP succeeded');
+
+    // Clone alice/engine, add commits, push over HTTP, and re-clone into a fresh dir
+    const engineClone = path.join(DATA_DIR, 'tmp-engine-clone');
+    const engineClone2 = path.join(DATA_DIR, 'tmp-engine-clone-2');
+    fs.rmSync(engineClone, { recursive: true, force: true });
+    fs.rmSync(engineClone2, { recursive: true, force: true });
+
+    execFileSync('git', ['clone', `http://localhost:${PORT}/alice/engine.git`, engineClone], { stdio: 'pipe', env: gitEnv });
+    assert(fs.existsSync(path.join(engineClone, 'math.js')), 'Cloned math.js missing!');
+
+    fs.writeFileSync(path.join(engineClone, 'cli-pushed.js'), 'export const mul = (a, b) => a * b;\n', 'utf8');
+    fs.writeFileSync(path.join(engineClone, 'math.js'), 'export const add = (a, b) => a + b;\nexport const sub = (a, b) => a - b;\n', 'utf8');
+    execFileSync('git', ['-C', engineClone, 'config', 'user.name', 'alice'], { stdio: 'pipe', env: gitEnv });
+    execFileSync('git', ['-C', engineClone, 'config', 'user.email', 'alice@test.local'], { stdio: 'pipe', env: gitEnv });
+    execFileSync('git', ['-C', engineClone, 'add', '.'], { stdio: 'pipe', env: gitEnv });
+    execFileSync('git', ['-C', engineClone, 'commit', '-m', 'Push from terminal CLI'], { stdio: 'pipe', env: gitEnv });
+    execFileSync('git', ['-C', engineClone, 'push', `http://alice:${encodeURIComponent(ghp)}@localhost:${PORT}/alice/engine.git`, 'HEAD:main'], { stdio: 'pipe', env: gitEnv });
+
+    const pushedBlob = await req('GET', '/api/repos/alice/engine/blob?branch=main&path=cli-pushed.js');
+    assert.strictEqual(pushedBlob.status, 200);
+    assert(JSON.parse(pushedBlob.body).content.includes('a * b'), 'Pushed file missing in API blob!');
+
+    const pushedCommits = JSON.parse((await req('GET', '/api/repos/alice/engine/commits?branch=main')).body);
+    assert((pushedCommits.commits || []).some(c => c.message.includes('Push from terminal CLI')), 'Pushed commit missing in API commits!');
+
+    execFileSync('git', ['clone', `http://localhost:${PORT}/alice/engine.git`, engineClone2], { stdio: 'pipe', env: gitEnv });
+    assert(fs.existsSync(path.join(engineClone2, 'cli-pushed.js')), 'Re-cloned cli-pushed.js missing!');
+    assert(fs.readFileSync(path.join(engineClone2, 'math.js'), 'utf8').includes('a - b'), 'Updated math.js missing in re-clone!');
+
+    // Edit via Web UI API and verify `git pull` fast-forwards cleanly
+    assert.strictEqual((await req('PUT', '/api/repos/alice/engine/blob?branch=main', {
+      path: 'web-edited.txt', content: 'from web ui\n', message: 'Web UI edit'
+    }, aliceToken)).status, 200);
+    execFileSync('git', ['-C', engineClone, 'pull', '--ff-only', 'origin', 'main'], { stdio: 'pipe', env: gitEnv });
+    assert(fs.existsSync(path.join(engineClone, 'web-edited.txt')), 'Pulled web-edited.txt missing!');
+    console.log('OK Real `git commit` + `git push` + fresh re-clone + `git pull` over pure-JS Smart HTTP succeeded');
 
     console.log('ALL FULL-FEATURE GITHUB CLONE TESTS PASS');
   } finally {
     proc.kill('SIGTERM');
     fs.rmSync(path.join(DATA_DIR, 'tmp-clone'), { recursive: true, force: true });
+    fs.rmSync(path.join(DATA_DIR, 'tmp-engine-clone'), { recursive: true, force: true });
+    fs.rmSync(path.join(DATA_DIR, 'tmp-engine-clone-2'), { recursive: true, force: true });
     fs.rmSync(path.join(DATA_DIR, 'git-repos'), { recursive: true, force: true });
     if (fs.existsSync(DB_FILE)) fs.unlinkSync(DB_FILE);
   }

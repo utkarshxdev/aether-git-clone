@@ -1,6 +1,9 @@
 {
   "version": 2,
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.js" }
+    { "source": "/api/(.*)", "destination": "/api/index.js" },
+    { "source": "/:owner/:repo/info/refs", "destination": "/api/index.js" },
+    { "source": "/:owner/:repo/git-upload-pack", "destination": "/api/index.js" },
+    { "source": "/:owner/:repo/git-receive-pack", "destination": "/api/index.js" }
   ]
 }

@@ -1,5 +1,6 @@
 const store = require('../server/store');
 const { handleApiRequest } = require('../server/appHandler');
+const { handleGitPackHttp } = require('../server/lib/gitPackHttp');
 
 module.exports = async (req, res) => {
   if (req.method === 'OPTIONS') {
@@ -15,6 +16,7 @@ module.exports = async (req, res) => {
   const parts = url.pathname.split('/').filter(Boolean);
 
   try {
+    if (await handleGitPackHttp(req, res, url)) return;
     await handleApiRequest(req, res, url, parts);
   } catch (err) {
     try {
