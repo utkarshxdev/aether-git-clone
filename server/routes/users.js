@@ -82,11 +82,48 @@ async function handle(req, res, url, parts, store) {
       o => Array.isArray(o.members) && o.members.some(m => m.toLowerCase() === user.login.toLowerCase())
     );
 
+    // Real 364-day contribution aggregation from commits, issues, PRs, and discussions
+    const days = new Array(364).fill(0);
+    const todayUtc = new Date();
+    todayUtc.setUTCHours(0, 0, 0, 0);
+    const todayMs = todayUtc.getTime();
+    const recordDate = (iso) => {
+      if (!iso) return;
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return;
+      d.setUTCHours(0, 0, 0, 0);
+      const diffDays = Math.floor((todayMs - d.getTime()) / 86400000);
+      if (diffDays >= 0 && diffDays < 364) {
+        days[363 - diffDays] += 1;
+      }
+    };
+    const uname = user.login.toLowerCase();
+    for (const r of (db.repos || [])) {
+      for (const c of (r.commits || [])) {
+        if ((c.author || '').toLowerCase() === uname) recordDate(c.date);
+      }
+    }
+    for (const iss of (db.issues || [])) {
+      if ((iss.author || '').toLowerCase() === uname) recordDate(iss.createdAt);
+      for (const c of (iss.comments || [])) {
+        if ((c.author || '').toLowerCase() === uname) recordDate(c.createdAt);
+      }
+    }
+    for (const pr of (db.pulls || [])) {
+      if ((pr.author || '').toLowerCase() === uname) recordDate(pr.createdAt);
+      if ((pr.mergedBy || '').toLowerCase() === uname) recordDate(pr.mergedAt);
+    }
+    for (const d of (db.discussions || [])) {
+      if ((d.author || '').toLowerCase() === uname) recordDate(d.createdAt);
+    }
+    const totalContributions = days.reduce((a, b) => a + b, 0);
+
     sendJSON(res, 200, {
       ...user,
       repos,
       starredRepos,
-      orgs
+      orgs,
+      contributions: { total: totalContributions, days }
     });
     return true;
   }

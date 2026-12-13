@@ -22,6 +22,7 @@ import { renderNewRepo } from '../pages/newRepo.js';
 import { renderNewIssue } from '../pages/newIssue.js';
 import { renderOrg } from '../pages/org.js';
 import { renderGists } from '../pages/gists.js';
+import { renderAccountSettings } from '../pages/accountSettings.js';
 import { initModal } from '../ui/modal.js';
 import { openAuthModal } from '../ui/authModal.js';
 import { api } from './api.js';
@@ -68,6 +69,7 @@ async function route() {
     if (parts[0] === 'notifications') return await renderNotifications(main);
     if (parts[0] === 'new') return await renderNewRepo(main);
     if (parts[0] === 'gists') return await renderGists(main);
+    if (parts[0] === 'settings') return await renderAccountSettings(main, state.user);
     if (parts[0] === 'orgs' && parts[1]) return await renderOrg(main, parts[1]);
     if (parts.length === 1) return await renderProfile(main, parts[0]);
 

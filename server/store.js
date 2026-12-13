@@ -19,6 +19,8 @@ function defaultDB() {
   return {
     currentUser: null,
     localCredentials: {},
+    tokens: [],
+    sshKeys: [],
     users: [
       {
         login: 'utkarsh',
@@ -325,6 +327,20 @@ function verifyLocalToken(token) {
 
 async function verifyJwt(jwt) {
   if (!jwt) return null;
+  if (jwt.startsWith('ghp_')) {
+    const db = loadDB();
+    const hash = crypto.createHash('sha256').update(jwt).digest('hex');
+    const rec = (db.tokens || []).find(t => t.hash === hash);
+    if (!rec) return null;
+    rec.lastUsedAt = new Date().toISOString();
+    return {
+      id: rec.userId || rec.owner,
+      email: rec.email || '',
+      login: rec.owner,
+      name: rec.owner,
+      avatar: `https://api.dicebear.com/9.x/identicon/svg?seed=${encodeURIComponent(rec.owner)}`
+    };
+  }
   if (!HAS_SUPABASE) {
     return verifyLocalToken(jwt);
   }

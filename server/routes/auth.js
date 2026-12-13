@@ -38,6 +38,111 @@ async function handle(req, res, url, parts, store) {
     return true;
   }
 
+  if (method === 'PATCH' && pathname === '/api/me') {
+    const { user } = getRequestAuth();
+    if (!user) { sendJSON(res, 401, { error: 'Sign in required' }); return true; }
+    const body = await readBody(req);
+    const db = loadDB();
+    const profile = ensureUserProfileInDB(db, user);
+    if (typeof body.name === 'string') profile.name = body.name.trim().slice(0, 80);
+    if (typeof body.bio === 'string') profile.bio = body.bio.trim().slice(0, 240);
+    if (typeof body.company === 'string') profile.company = body.company.trim().slice(0, 80);
+    if (typeof body.location === 'string') profile.location = body.location.trim().slice(0, 80);
+    if (typeof body.website === 'string') profile.website = body.website.trim().slice(0, 160);
+    saveDB(db);
+    sendJSON(res, 200, { authenticated: true, ...profile, email: user.email || '' });
+    return true;
+  }
+
+  // Personal Access Tokens (PATs)
+  if (pathname === '/api/tokens' && method === 'GET') {
+    const { user } = getRequestAuth();
+    if (!user) { sendJSON(res, 401, { error: 'Sign in required' }); return true; }
+    const db = loadDB();
+    const list = (db.tokens || [])
+      .filter(t => t.owner === user.login)
+      .map(t => ({ id: t.id, name: t.name, prefix: t.prefix, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt || null }));
+    sendJSON(res, 200, list);
+    return true;
+  }
+
+  if (pathname === '/api/tokens' && method === 'POST') {
+    const { user } = getRequestAuth();
+    if (!user) { sendJSON(res, 401, { error: 'Sign in required' }); return true; }
+    const body = await readBody(req);
+    const name = String(body.name || 'API Token').trim().slice(0, 60);
+    const rawToken = 'ghp_' + crypto.randomBytes(20).toString('hex');
+    const hash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const db = loadDB();
+    if (!Array.isArray(db.tokens)) db.tokens = [];
+    const rec = {
+      id: id('pat'),
+      name,
+      prefix: rawToken.slice(0, 10) + '...',
+      hash,
+      owner: user.login,
+      userId: user.id,
+      email: user.email || '',
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null
+    };
+    db.tokens.push(rec);
+    saveDB(db);
+    sendJSON(res, 201, { id: rec.id, name: rec.name, token: rawToken, prefix: rec.prefix, createdAt: rec.createdAt });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/tokens/') && method === 'DELETE') {
+    const { user } = getRequestAuth();
+    if (!user) { sendJSON(res, 401, { error: 'Sign in required' }); return true; }
+    const tid = decodeURIComponent(pathname.slice('/api/tokens/'.length));
+    const db = loadDB();
+    db.tokens = (db.tokens || []).filter(t => !(t.id === tid && t.owner === user.login));
+    saveDB(db);
+    sendJSON(res, 200, { deleted: true, id: tid });
+    return true;
+  }
+
+  // SSH Public Keys
+  if (pathname === '/api/keys' && method === 'GET') {
+    const { user } = getRequestAuth();
+    if (!user) { sendJSON(res, 401, { error: 'Sign in required' }); return true; }
+    const db = loadDB();
+    sendJSON(res, 200, (db.sshKeys || []).filter(k => k.owner === user.login));
+    return true;
+  }
+
+  if (pathname === '/api/keys' && method === 'POST') {
+    const { user } = getRequestAuth();
+    if (!user) { sendJSON(res, 401, { error: 'Sign in required' }); return true; }
+    const body = await readBody(req);
+    const title = String(body.title || '').trim();
+    const key = String(body.key || '').trim();
+    if (!title || !key.startsWith('ssh-')) {
+      sendJSON(res, 400, { error: 'Title and valid SSH public key (starting with ssh-) are required' });
+      return true;
+    }
+    const db = loadDB();
+    if (!Array.isArray(db.sshKeys)) db.sshKeys = [];
+    const fp = 'SHA256:' + crypto.createHash('sha256').update(key).digest('base64').slice(0, 22);
+    const rec = { id: id('key'), title, fingerprint: fp, owner: user.login, createdAt: new Date().toISOString() };
+    db.sshKeys.push(rec);
+    saveDB(db);
+    sendJSON(res, 201, rec);
+    return true;
+  }
+
+  if (pathname.startsWith('/api/keys/') && method === 'DELETE') {
+    const { user } = getRequestAuth();
+    if (!user) { sendJSON(res, 401, { error: 'Sign in required' }); return true; }
+    const kid = decodeURIComponent(pathname.slice('/api/keys/'.length));
+    const db = loadDB();
+    db.sshKeys = (db.sshKeys || []).filter(k => !(k.id === kid && k.owner === user.login));
+    saveDB(db);
+    sendJSON(res, 200, { deleted: true, id: kid });
+    return true;
+  }
+
   if (method === 'POST' && pathname === '/api/auth/signup') {
     const body = await readBody(req);
     const email = String(body.email || '').trim().toLowerCase();

@@ -1,302 +1,158 @@
+const vm = require('vm');
 const crypto = require('crypto');
 const defaultStore = require('../store');
+const gitEngine = require('../lib/gitEngine');
 
 function findRepo(db, owner, repoName) {
   const targetOwner = owner.toLowerCase();
   const targetName = repoName.toLowerCase();
-  const targetFull = `${targetOwner}/${targetName}`;
-  return (db.repos || []).find(r => {
-    const rOwner = (r.owner || '').toLowerCase();
-    const rName = (r.name || '').toLowerCase();
-    const rFull = (r.fullName || `${rOwner}/${rName}`).toLowerCase();
-    return (rOwner === targetOwner && rName === targetName) || rFull === targetFull;
-  });
+  return (db.repos || []).find(r =>
+    r.owner.toLowerCase() === targetOwner && r.name.toLowerCase() === targetName
+  );
 }
 
-function getRepoWorkflows(repo, repoRuns) {
-  const defaults = [
-    `${repo.name} CI`,
-    'Build & Verification',
-    'Lint & Security Scan'
-  ];
-  const seen = new Set();
-  const list = [];
-  for (const run of repoRuns) {
-    if (run.workflow && !seen.has(run.workflow)) {
-      seen.add(run.workflow);
-      list.push(run.workflow);
+function runRealRepoChecks(repo, workflow, branch, commit, author, runId) {
+  const t0 = Date.now();
+  const files = gitEngine.getBranchFiles(repo, branch);
+  const paths = Object.keys(files).sort();
+
+  const yamlWorkflows = paths.filter(p => p.startsWith('.github/workflows/') && (p.endsWith('.yml') || p.endsWith('.yaml')));
+  const jsFiles = paths.filter(p => p.endsWith('.js') || p.endsWith('.mjs'));
+  const jsonFiles = paths.filter(p => p.endsWith('.json'));
+
+  const syntaxErrors = [];
+  for (const p of jsFiles) {
+    const code = String(files[p] || '');
+    try {
+      // Parse-only check (does NOT execute code!)
+      new vm.Script(code, { filename: p });
+    } catch (err) {
+      if (/\b(export|import)\b/.test(code) && /Unexpected token '(export|import)'|Cannot use import statement/.test(err.message)) {
+        try {
+          const stripped = code
+            .replace(/^\s*import\s+[^;\n]+;?/gm, '')
+            .replace(/^\s*export\s+default\s+/gm, '')
+            .replace(/^\s*export\s+/gm, '');
+          new vm.Script(stripped, { filename: p });
+          continue;
+        } catch (err2) {
+          syntaxErrors.push(`${p}: ${err2.message}`);
+          continue;
+        }
+      }
+      syntaxErrors.push(`${p}: ${err.message}`);
     }
   }
-  for (const name of defaults) {
-    if (!seen.has(name)) {
-      seen.add(name);
-      list.push(name);
+  for (const p of jsonFiles) {
+    try {
+      JSON.parse(String(files[p] || ''));
+    } catch (err) {
+      syntaxErrors.push(`${p}: ${err.message}`);
     }
   }
-  return list;
-}
 
-function pickLanguageToolchain(language) {
-  const lang = (language || '').toLowerCase();
-  if (lang === 'verilog' || lang === 'systemverilog') {
-    return {
-      setupCmd: 'iverilog -V | head -n 1 && gcc --version | head -n 1',
-      setupOut: 'Icarus Verilog version 12.0 (stable)\ngcc (Ubuntu 13.2.0) 13.2.0',
-      lintCmd: 'verilator --lint-only -Wall',
-      buildCmd: 'make all',
-      testCmd: 'make test-all',
-      artifact: 'build/rtl-sim-bundle.tar.gz (1.42 MB)'
-    };
+  let totalLines = 0;
+  let totalBytes = 0;
+  for (const p of paths) {
+    const content = String(files[p] || '');
+    totalBytes += Buffer.byteLength(content, 'utf8');
+    totalLines += content ? content.split('\n').length : 0;
   }
-  if (lang === 'python') {
-    return {
-      setupCmd: 'python3 --version && pip --version',
-      setupOut: 'Python 3.12.4\npip 24.1.2 from /opt/hostedtoolcache/Python/3.12.4/lib/python3.12/site-packages/pip',
-      lintCmd: 'ruff check . && mypy .',
-      buildCmd: 'python3 -m compileall -q .',
-      testCmd: 'pytest -v --tb=short',
-      artifact: 'dist/python-wheel-artifacts.tar.gz (418 KB)'
-    };
-  }
-  if (lang === 'rust') {
-    return {
-      setupCmd: 'rustc --version && cargo --version',
-      setupOut: 'rustc 1.80.1 (3f5fd8dd4 2024-08-06)\ncargo 1.80.1 (376290515 2024-07-16)',
-      lintCmd: 'cargo clippy --all-targets -- -D warnings',
-      buildCmd: 'cargo build --release',
-      testCmd: 'cargo test --workspace',
-      artifact: 'target/release/bundle.tar.gz (3.18 MB)'
-    };
-  }
-  if (lang === 'go') {
-    return {
-      setupCmd: 'go version',
-      setupOut: 'go version go1.23.0 linux/amd64',
-      lintCmd: 'go vet ./...',
-      buildCmd: 'go build ./...',
-      testCmd: 'go test -race -v ./...',
-      artifact: 'bin/server-linux-amd64 (8.74 MB)'
-    };
-  }
-  return {
-    setupCmd: 'node --version && npm --version',
-    setupOut: 'v22.6.0\n10.8.2',
-    lintCmd: 'eslint . --max-warnings=0',
-    buildCmd: 'npm run build --if-present',
-    testCmd: 'npm test -- --ci',
-    artifact: 'dist/build-output.tar.gz (612 KB)'
-  };
-}
 
-function buildSimulatedRun({ repo, workflow, branch, commit, author, inputs, simulateFailure, runId }) {
-  const now = new Date();
-  const ts = offsetSec => new Date(now.getTime() + offsetSec * 1000).toISOString();
-  const filePaths = Object.keys(repo.files || {});
-  const primaryFile = filePaths[0] || 'README.md';
-  const codeFile = filePaths.find(f => !f.toLowerCase().endsWith('.md')) || primaryFile;
-  const toolchain = pickLanguageToolchain(repo.language);
-  const inputSummary = inputs && Object.keys(inputs).length > 0
-    ? `\nDispatch inputs: ${JSON.stringify(inputs)}`
-    : '';
+  const hasReadme = paths.some(p => p.toLowerCase() === 'readme.md');
+  const passed = syntaxErrors.length === 0;
 
   const steps = [
     {
-      name: 'Checkout repository',
+      name: 'Checkout branch tree',
       status: 'success',
       log: [
-        `[${ts(0)}] Syncing repository: ${repo.fullName}`,
-        `[${ts(1)}] git fetch --depth=1 origin ${branch}`,
-        `[${ts(1)}] git checkout -f ${commit}`,
-        `[${ts(2)}] Checked out ${filePaths.length} tracked files (HEAD at ${commit})${inputSummary}`
+        `Checked out ${repo.fullName}@${branch} (${commit})`,
+        `Files tracked: ${paths.length} (${totalLines} lines, ${totalBytes} bytes)`,
+        yamlWorkflows.length ? `Detected workflows: ${yamlWorkflows.join(', ')}` : 'Using default repository checks'
       ].join('\n')
     },
     {
-      name: `Set up ${repo.language || 'runtime'} toolchain`,
-      status: 'success',
-      log: [
-        `[${ts(3)}] $ ${toolchain.setupCmd}`,
-        toolchain.setupOut,
-        `[${ts(5)}] Cache restored for ${repo.fullName}@${branch}`
-      ].join('\n')
+      name: `Validate ${jsFiles.length} JS & ${jsonFiles.length} JSON files`,
+      status: passed ? 'success' : 'failure',
+      log: passed
+        ? `OK: ${jsFiles.length} JS file(s) parsed cleanly with V8 parser, ${jsonFiles.length} JSON file(s) valid.`
+        : `FAILED (${syntaxErrors.length} syntax error(s)):\n${syntaxErrors.join('\n')}`
     },
     {
-      name: 'Static analysis & lint',
-      status: 'success',
-      log: [
-        `[${ts(6)}] $ ${toolchain.lintCmd}`,
-        `[${ts(7)}] Inspecting ${codeFile} (${filePaths.length} files scanned)`,
-        `[${ts(9)}] 0 errors, 0 warnings`
-      ].join('\n')
-    },
-    {
-      name: 'Build & package',
-      status: 'success',
-      log: [
-        `[${ts(10)}] $ ${toolchain.buildCmd}`,
-        `[${ts(12)}] Compiling targets for ${repo.name} on branch ${branch}...`,
-        `[${ts(15)}] Build succeeded in 5.12s`
-      ].join('\n')
+      name: 'Repository health & README check',
+      status: hasReadme ? 'success' : 'failure',
+      log: hasReadme
+        ? `README.md present. License: ${repo.license || 'None'}.`
+        : 'Warning: README.md missing on this branch.'
     }
   ];
 
-  if (simulateFailure) {
-    steps.push({
-      name: 'Run test suite',
-      status: 'failure',
-      log: [
-        `[${ts(16)}] $ ${toolchain.testCmd}`,
-        `[${ts(18)}] FAIL ${codeFile} :: assertion_check`,
-        `[${ts(19)}] Error: Expected exit code 0, received 1 during simulated failure run`,
-        `[${ts(19)}] Process completed with exit code 1.`
-      ].join('\n')
-    });
-    steps.push({
-      name: 'Upload build artifacts',
-      status: 'skipped',
-      log: `[${ts(20)}] Step skipped due to previous failure.`
-    });
-  } else {
-    const passedCount = Math.max(4, filePaths.length * 3);
-    steps.push({
-      name: 'Run test suite',
-      status: 'success',
-      log: [
-        `[${ts(16)}] $ ${toolchain.testCmd}`,
-        `[${ts(18)}] Running ${passedCount} checks against ${codeFile}...`,
-        `[${ts(21)}] [PASS] ${passedCount}/${passedCount} tests passed (0 skipped, 0 failed)`
-      ].join('\n')
-    });
-    steps.push({
-      name: 'Upload build artifacts',
-      status: 'success',
-      log: [
-        `[${ts(22)}] Archiving ${toolchain.artifact}`,
-        `[${ts(23)}] SHA256: ${crypto.createHash('sha256').update(runId).digest('hex').slice(0, 16)}...`,
-        `[${ts(24)}] Run ${runId} completed cleanly.`
-      ].join('\n')
-    });
-  }
-
-  const totalSec = simulateFailure ? 19 : 24;
+  const duration = `${Math.max(1, Date.now() - t0)}ms`;
   return {
     id: runId,
     repo: repo.fullName,
     workflow,
     branch,
     commit,
-    status: simulateFailure ? 'failure' : 'success',
-    duration: `${totalSec}s`,
+    status: passed ? 'success' : 'failure',
+    duration,
     author,
-    createdAt: now.toISOString(),
+    createdAt: new Date().toISOString(),
     steps
   };
 }
 
-function parseUrlInfo(url, parts) {
-  if (url && typeof url === 'object' && typeof url.pathname === 'string') {
-    return { pathname: url.pathname, searchParams: url.searchParams || new URLSearchParams() };
-  }
-  if (typeof url === 'string') {
-    const parsed = new URL(url, 'http://localhost');
-    return { pathname: parsed.pathname, searchParams: parsed.searchParams };
-  }
-  const pathname = Array.isArray(parts) ? `/${parts.join('/')}` : '/';
-  return { pathname, searchParams: new URLSearchParams() };
-}
-
 async function handle(req, res, url, parts, store) {
-  const { loadDB, saveDB, sendJSON, readBody, id } = store || defaultStore;
-  const { pathname, searchParams } = parseUrlInfo(url, parts);
+  const s = store || defaultStore;
+  const { loadDB, saveDB, sendJSON, readBody } = s;
+  const segs = Array.isArray(parts) ? parts : url.pathname.split('/').filter(Boolean);
 
-  const match = pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)\/actions(?:\/([^/]+))?\/?$/);
-  if (!match) return false;
+  if (segs[0] !== 'api' || segs[1] !== 'repos' || segs[4] !== 'actions') {
+    return false;
+  }
 
-  const owner = decodeURIComponent(match[1]);
-  const repoName = decodeURIComponent(match[2]);
-  const sub = match[3] ? decodeURIComponent(match[3]) : null;
-
+  const owner = decodeURIComponent(segs[2] || '');
+  const repoName = decodeURIComponent(segs[3] || '');
+  const method = (req.method || 'GET').toUpperCase();
   const db = loadDB();
   const repo = findRepo(db, owner, repoName);
+
   if (!repo) {
-    sendJSON(res, 404, { error: `Repository ${owner}/${repoName} not found` });
+    sendJSON(res, 404, { error: 'Repository not found' });
+    return true;
+  }
+  if (!Array.isArray(db.actions)) db.actions = [];
+
+  if (segs.length === 5 && method === 'GET') {
+    const runs = db.actions.filter(r => r.repo.toLowerCase() === repo.fullName.toLowerCase());
+    const files = gitEngine.getBranchFiles(repo, repo.defaultBranch || 'main');
+    const yamlWorkflows = Object.keys(files).filter(p => p.startsWith('.github/workflows/'));
+    const workflows = Array.from(new Set([
+      ...yamlWorkflows,
+      `${repo.name} CI`,
+      'Syntax & Health Check'
+    ]));
+    sendJSON(res, 200, { runs, workflows });
     return true;
   }
 
-  const repoFullLower = (repo.fullName || `${repo.owner}/${repo.name}`).toLowerCase();
-  const allActions = Array.isArray(db.actions) ? db.actions : [];
-  const repoRuns = allActions
-    .filter(run => (run.repo || '').toLowerCase() === repoFullLower)
-    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-
-  if (req.method === 'GET' && !sub) {
-    const filterBranch = searchParams.get('branch');
-    const filterWorkflow = searchParams.get('workflow');
-    const filterStatus = searchParams.get('status');
-
-    let filtered = repoRuns;
-    if (filterBranch) {
-      filtered = filtered.filter(r => r.branch === filterBranch);
-    }
-    if (filterWorkflow) {
-      filtered = filtered.filter(r => r.workflow === filterWorkflow);
-    }
-    if (filterStatus) {
-      filtered = filtered.filter(r => r.status === filterStatus);
-    }
-
-    const workflows = getRepoWorkflows(repo, repoRuns);
-    sendJSON(res, 200, {
-      runs: filtered,
-      actions: filtered,
-      workflows,
-      total: filtered.length
-    });
-    return true;
-  }
-
-  if (req.method === 'GET' && sub && sub !== 'dispatch') {
-    const found = repoRuns.find(r => r.id === sub);
-    if (!found) {
-      sendJSON(res, 404, { error: `Workflow run ${sub} not found` });
-      return true;
-    }
-    sendJSON(res, 200, found);
-    return true;
-  }
-
-  if (req.method === 'POST' && sub === 'dispatch') {
+  if (segs.length === 6 && segs[5] === 'dispatch' && method === 'POST') {
     const body = await readBody(req);
-    const workflows = getRepoWorkflows(repo, repoRuns);
-    const workflow = (body.workflow && String(body.workflow).trim()) || workflows[0];
-    const branch = (body.branch && String(body.branch).trim()) || repo.defaultBranch || 'main';
-    const latestCommit = Array.isArray(repo.commits) && repo.commits.length > 0
-      ? repo.commits[0].sha
-      : crypto.randomBytes(4).toString('hex').slice(0, 7);
-    const commit = (body.commit && String(body.commit).trim()) || latestCommit;
-    const author = (body.author && String(body.author).trim()) || db.currentUser || repo.owner;
-    const simulateFailure = body.status === 'failure' || body.outcome === 'failure' || body.fail === true;
+    const branch = String(body.branch || repo.defaultBranch || 'main').trim();
+    const workflow = String(body.workflow || `${repo.name} CI`).trim();
+    const commit = (repo.commits && repo.commits[0] && repo.commits[0].sha) || crypto.randomBytes(4).toString('hex').slice(0, 7);
+    const author = db.currentUser || repo.owner;
+    const runId = 'run_' + crypto.randomBytes(4).toString('hex');
 
-    const run = buildSimulatedRun({
-      repo,
-      workflow,
-      branch,
-      commit,
-      author,
-      inputs: body.inputs && typeof body.inputs === 'object' ? body.inputs : null,
-      simulateFailure,
-      runId: id('run')
-    });
-
-    if (!Array.isArray(db.actions)) db.actions = [];
+    const run = runRealRepoChecks(repo, workflow, branch, commit, author, runId);
     db.actions.unshift(run);
     saveDB(db);
-
-    sendJSON(res, 201, { ...run, run });
+    sendJSON(res, 201, run);
     return true;
   }
 
-  sendJSON(res, 405, { error: `Method ${req.method} not allowed` });
-  return true;
+  return false;
 }
 
 module.exports = { handle };

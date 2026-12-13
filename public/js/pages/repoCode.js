@@ -529,10 +529,33 @@ export async function renderRepoCode(el, owner, repo) {
   const treeMount = el.querySelector('#repo-file-tree-mount');
   if (treeMount) {
     treeMount.innerHTML = renderFileTree(repoData, latestCommit);
-    treeMount.addEventListener('branch-change', (e) => {
+    treeMount.addEventListener('branch-change', async (e) => {
       const branch = e?.detail?.branch;
-      if (branch) {
+      if (!branch) return;
+      try {
+        const treeRes = await api(
+          `/api/repos/${encodeURIComponent(resolvedOwner)}/${encodeURIComponent(resolvedName)}/tree?branch=${encodeURIComponent(branch)}`
+        );
+        const branchFiles = {};
+        const paths = Array.isArray(treeRes.files) ? treeRes.files : [];
+        await Promise.all(
+          paths.slice(0, 20).map(async (p) => {
+            try {
+              const b = await api(`/api/repos/${encodeURIComponent(resolvedOwner)}/${encodeURIComponent(resolvedName)}/blob?branch=${encodeURIComponent(branch)}&path=${encodeURIComponent(p)}`);
+              branchFiles[p] = b.content;
+            } catch {
+              branchFiles[p] = '';
+            }
+          })
+        );
+        repoData.defaultBranch = branch;
+        repoData.files = branchFiles;
+        const newReadme = extractReadme(repoData);
+        const readmeMount = el.querySelector('#repo-readme-mount');
+        if (readmeMount) readmeMount.innerHTML = renderReadmeSection(newReadme, resolvedOwner, resolvedName);
         toast(`Switched branch to ${branch}`, 'info');
+      } catch (err) {
+        toast(err.message, 'error');
       }
     });
   }

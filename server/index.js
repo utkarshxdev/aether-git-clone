@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const store = require('./store');
 const { handleApiRequest } = require('./appHandler');
+const { handleGitSmartHttp } = require('./lib/gitSmartHttp');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const PORT = Number(process.env.PORT || 3030);
@@ -45,6 +46,13 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const parts = url.pathname.split('/').filter(Boolean);
+
+  try {
+    if (await handleGitSmartHttp(req, res, url)) return;
+  } catch (err) {
+    res.writeHead(500);
+    return res.end(err.message || 'Git error');
+  }
 
   if (parts[0] === 'api') {
     try {

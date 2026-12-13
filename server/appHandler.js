@@ -10,7 +10,8 @@ const routes = [
   require('./routes/releases'),
   require('./routes/discussions'),
   require('./routes/search'),
-  require('./routes/users')
+  require('./routes/users'),
+  require('./routes/webhooks')
 ];
 
 const PUBLIC_POST_PATHS = new Set([
@@ -27,6 +28,7 @@ function isRepoOwnerOnlyMutation(method, parts) {
   if (sub === 'branches' && method === 'POST') return true;
   if (sub === 'releases' && method === 'POST') return true;
   if (sub === 'wiki' && method === 'POST') return true;
+  if (sub === 'webhooks' && (method === 'POST' || method === 'DELETE')) return true;
   if (sub === 'pulls' && parts[6] === 'merge' && method === 'POST') return true;
   return false;
 }

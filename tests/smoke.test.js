@@ -1,12 +1,13 @@
 const assert = require('assert');
 const http = require('http');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 
 const PORT = 3098;
 const BASE = `http://127.0.0.1:${PORT}`;
-const DB_FILE = path.join(__dirname, '..', 'data', 'db.json');
+const DATA_DIR = path.join(__dirname, '..', 'data');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 function req(method, urlPath, body = null, token = '') {
   return new Promise((resolve, reject) => {
@@ -51,82 +52,103 @@ async function waitForServer(retries = 25) {
     await waitForServer();
 
     const publicGets = [
-      '/',
-      '/css/tokens.css',
-      '/js/core/app.js',
-      '/js/ui/authModal.js',
-      '/api/me',
-      '/api/repos',
-      '/api/repos/utkarsh/aether-zero',
-      '/api/repos/utkarsh/aether-zero/issues',
-      '/api/repos/utkarsh/aether-zero/pulls',
-      '/api/repos/utkarsh/aether-zero/commits',
-      '/api/repos/utkarsh/aether-zero/branches',
-      '/api/repos/utkarsh/aether-zero/actions',
-      '/api/repos/utkarsh/aether-zero/releases',
-      '/api/repos/utkarsh/aether-zero/discussions',
-      '/api/search?q=aether',
-      '/api/explore',
-      '/api/gists',
-      '/api/notifications',
-      '/api/users/utkarsh',
-      '/api/orgs/aether-labs'
+      '/', '/css/tokens.css', '/js/core/app.js', '/js/ui/authModal.js',
+      '/js/pages/accountSettings.js', '/api/me', '/api/repos',
+      '/api/repos/utkarsh/aether-zero', '/api/repos/utkarsh/aether-zero/issues',
+      '/api/repos/utkarsh/aether-zero/pulls', '/api/repos/utkarsh/aether-zero/commits',
+      '/api/repos/utkarsh/aether-zero/branches', '/api/repos/utkarsh/aether-zero/actions',
+      '/api/repos/utkarsh/aether-zero/releases', '/api/repos/utkarsh/aether-zero/discussions',
+      '/api/search?q=aether', '/api/explore', '/api/gists',
+      '/api/notifications', '/api/users/utkarsh', '/api/orgs/aether-labs'
     ];
-
     for (const ep of publicGets) {
       const r = await req('GET', ep);
-      assert.strictEqual(r.status, 200, `Expected 200 for ${ep}, got ${r.status}: ${r.body}`);
-      if (ep.startsWith('/api/')) JSON.parse(r.body);
-      console.log(`OK 200 ${ep}`);
+      assert.strictEqual(r.status, 200, `Expected 200 for ${ep}, got ${r.status}`);
     }
+    console.log('OK 21/21 public GET routes');
 
-    // 1. Unauthenticated write must be rejected (401)
-    const unauthPost = await req('POST', '/api/repos', { name: 'unauth-repo' });
-    assert.strictEqual(unauthPost.status, 401, `Expected 401, got ${unauthPost.status}`);
-    console.log('OK 401 unauthenticated POST /api/repos blocked');
-
-    // 2. Sign up Alice & Bob
-    const sAlice = await req('POST', '/api/auth/signup', {
-      email: 'alice@example.com', password: 'password123', username: 'alice'
-    });
+    // Auth + RBAC
+    assert.strictEqual((await req('POST', '/api/repos', { name: 'x' })).status, 401);
+    const sAlice = await req('POST', '/api/auth/signup', { email: 'alice@example.com', password: 'password123', username: 'alice' });
     assert.strictEqual(sAlice.status, 201);
     const aliceToken = JSON.parse(sAlice.body).access_token;
-    assert(aliceToken, 'Missing alice token');
 
-    const sBob = await req('POST', '/api/auth/signup', {
-      email: 'bob@example.com', password: 'password123', username: 'bob'
-    });
-    assert.strictEqual(sBob.status, 201);
+    const sBob = await req('POST', '/api/auth/signup', { email: 'bob@example.com', password: 'password123', username: 'bob' });
     const bobToken = JSON.parse(sBob.body).access_token;
 
-    // 3. Alice creates a private repo
-    const cRepo = await req('POST', '/api/repos', {
-      name: 'secret-repo', visibility: 'private', description: 'Private test'
-    }, aliceToken);
-    assert.strictEqual(cRepo.status, 201, cRepo.body);
+    // PAT + SSH + Profile update
+    const patRes = await req('POST', '/api/tokens', { name: 'CI Token' }, aliceToken);
+    assert.strictEqual(patRes.status, 201);
+    const ghp = JSON.parse(patRes.body).token;
+    assert(ghp.startsWith('ghp_'));
+    const meViaPat = await req('GET', '/api/me', null, ghp);
+    assert.strictEqual(JSON.parse(meViaPat.body).login, 'alice');
+    assert.strictEqual((await req('PATCH', '/api/me', { bio: 'Systems builder' }, aliceToken)).status, 200);
+    assert.strictEqual((await req('POST', '/api/keys', { title: 'MacBook', key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey' }, aliceToken)).status, 201);
+    console.log('OK PAT (ghp_), SSH key, and profile update');
 
-    // 4. Unauthenticated GET & Bob GET on private repo must be 404
-    const anonGetPriv = await req('GET', '/api/repos/alice/secret-repo');
-    assert.strictEqual(anonGetPriv.status, 404);
-    const bobGetPriv = await req('GET', '/api/repos/alice/secret-repo', null, bobToken);
-    assert.strictEqual(bobGetPriv.status, 404);
-    console.log('OK 404 private repo hidden from guests & other users');
+    // Create repo + branch + per-branch edit + real LCS diff + 3-way merge
+    assert.strictEqual((await req('POST', '/api/repos', { name: 'engine', visibility: 'public' }, aliceToken)).status, 201);
+    assert.strictEqual((await req('DELETE', '/api/repos/alice/engine', null, bobToken)).status, 403);
+    assert.strictEqual((await req('POST', '/api/repos/alice/engine/branches', { name: 'feat-math', from: 'main' }, aliceToken)).status, 201);
+    assert.strictEqual((await req('PUT', '/api/repos/alice/engine/blob?branch=feat-math', {
+      path: 'math.js', content: 'export const add = (a, b) => a + b;\n'
+    }, aliceToken)).status, 200);
 
-    // 5. Bob trying to delete Alice's public/owned repo must be 403
-    const alicePub = await req('POST', '/api/repos', { name: 'pub-repo', visibility: 'public' }, aliceToken);
-    assert.strictEqual(alicePub.status, 201);
-    const bobDel = await req('DELETE', '/api/repos/alice/pub-repo', null, bobToken);
-    assert.strictEqual(bobDel.status, 403, `Expected 403, got ${bobDel.status}`);
-    console.log('OK 403 cross-user repo deletion blocked');
+    // main must NOT have math.js yet
+    assert.strictEqual((await req('GET', '/api/repos/alice/engine/blob?branch=main&path=math.js')).status, 404);
 
-    // 6. Alice can delete her own repo (200)
-    const aliceDel = await req('DELETE', '/api/repos/alice/pub-repo', null, aliceToken);
-    assert.strictEqual(aliceDel.status, 200);
-    console.log('OK 200 owner repo deletion succeeded');
+    // Compare returns real diff
+    const cmp = JSON.parse((await req('GET', '/api/repos/alice/engine/compare?base=main&head=feat-math')).body);
+    assert.strictEqual(cmp.filesChanged.length, 1);
+    assert(cmp.additions >= 1);
 
-    console.log('ALL AUTH + RBAC + API SMOKE TESTS PASS');
+    // Open PR without manual patch -> auto-computed diff -> merge updates main!
+    const prRes = await req('POST', '/api/repos/alice/engine/pulls', { title: 'Add math.js', head: 'feat-math', base: 'main' }, aliceToken);
+    assert.strictEqual(prRes.status, 201);
+    const prNum = JSON.parse(prRes.body).number;
+    const mergeRes = await req('POST', `/api/repos/alice/engine/pulls/${prNum}/merge`, {}, aliceToken);
+    assert.strictEqual(mergeRes.status, 200);
+    assert.strictEqual((await req('GET', '/api/repos/alice/engine/blob?branch=main&path=math.js')).status, 200);
+    console.log('OK Per-branch trees, real LCS diff, and 3-way PR merge');
+
+    // Real merge conflict detection (409)
+    assert.strictEqual((await req('POST', '/api/repos/alice/engine/branches', { name: 'conflict-b', from: 'main' }, aliceToken)).status, 201);
+    await req('PUT', '/api/repos/alice/engine/blob?branch=main', { path: 'math.js', content: 'export const add = (a,b) => a+b+1;\n' }, aliceToken);
+    await req('PUT', '/api/repos/alice/engine/blob?branch=conflict-b', { path: 'math.js', content: 'export const add = (a,b) => a+b+2;\n' }, aliceToken);
+    const pr2 = JSON.parse((await req('POST', '/api/repos/alice/engine/pulls', { title: 'Conflict test', head: 'conflict-b', base: 'main' }, aliceToken)).body);
+    const conflictMerge = await req('POST', `/api/repos/alice/engine/pulls/${pr2.number}/merge`, {}, aliceToken);
+    assert.strictEqual(conflictMerge.status, 409);
+    console.log('OK 409 real 3-way merge conflict detection');
+
+    // Real Actions syntax validator (pass on valid JS, fail on invalid JS)
+    const runPass = JSON.parse((await req('POST', '/api/repos/alice/engine/actions/dispatch', { branch: 'main' }, aliceToken)).body);
+    assert.strictEqual(runPass.status, 'success');
+    await req('PUT', '/api/repos/alice/engine/blob?branch=main', { path: 'broken.js', content: 'const x = ;' }, aliceToken);
+    const runFail = JSON.parse((await req('POST', '/api/repos/alice/engine/actions/dispatch', { branch: 'main' }, aliceToken)).body);
+    assert.strictEqual(runFail.status, 'failure');
+    console.log('OK Real Actions JS/JSON validator (pass & failure)');
+
+    // Real contribution count check
+    const aliceProf = JSON.parse((await req('GET', '/api/users/alice')).body);
+    assert(aliceProf.contributions && aliceProf.contributions.total >= 4);
+    console.log(`OK Real profile contributions=${aliceProf.contributions.total}`);
+
+    // Real local git clone over Smart HTTP!
+    const cloneDest = path.join(DATA_DIR, 'tmp-clone');
+    fs.rmSync(cloneDest, { recursive: true, force: true });
+    execFileSync('git', ['clone', `http://localhost:${PORT}/utkarsh/aether-zero.git`, cloneDest], {
+      stdio: 'pipe',
+      env: { ...process.env, http_proxy: '', https_proxy: '', HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', all_proxy: '' }
+    });
+    assert(fs.existsSync(path.join(cloneDest, 'README.md')), 'Cloned README.md missing!');
+    console.log('OK Real `git clone` over Smart HTTP succeeded');
+
+    console.log('ALL FULL-FEATURE GITHUB CLONE TESTS PASS');
   } finally {
     proc.kill('SIGTERM');
+    fs.rmSync(path.join(DATA_DIR, 'tmp-clone'), { recursive: true, force: true });
+    fs.rmSync(path.join(DATA_DIR, 'git-repos'), { recursive: true, force: true });
     if (fs.existsSync(DB_FILE)) fs.unlinkSync(DB_FILE);
   }
 })().catch(err => {

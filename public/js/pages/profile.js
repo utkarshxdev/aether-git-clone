@@ -1,15 +1,16 @@
 import { api, esc } from '../core/api.js';
 import { icon } from '../ui/icons.js';
 
-function buildHeatmap(seedStr) {
-  let seed = 0;
-  for (let i = 0; i < seedStr.length; i++) seed = (seed * 31 + seedStr.charCodeAt(i)) >>> 0;
-  const cells = [];
-  for (let i = 0; i < 52 * 7; i++) {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    const lvl = (seed >>> 29) % 5;
-    cells.push(`<div class="heatmap-cell" data-level="${lvl}" title="Contributions: ${lvl * 3}"></div>`);
-  }
+function buildRealHeatmap(contributions) {
+  const days = Array.isArray(contributions?.days) && contributions.days.length === 364
+    ? contributions.days
+    : new Array(364).fill(0);
+  const cells = days.map((count, idx) => {
+    const lvl = count === 0 ? 0 : count === 1 ? 1 : count <= 3 ? 2 : count <= 6 ? 3 : 4;
+    const daysAgo = 363 - idx;
+    const d = new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
+    return `<div class="heatmap-cell" data-level="${lvl}" title="${count} contribution${count === 1 ? '' : 's'} on ${d}"></div>`;
+  });
   return `<div class="heatmap-grid">${cells.join('')}</div>`;
 }
 
@@ -20,6 +21,7 @@ export async function renderProfile(el, login) {
   const pinned = pinnedNames.length
     ? repos.filter(r => pinnedNames.includes(r.name))
     : repos.slice(0, 4);
+  const totalContribs = user.contributions?.total ?? 0;
 
   el.innerHTML = `
     <div class="gh-container mt-3">
@@ -36,6 +38,7 @@ export async function renderProfile(el, login) {
           </div>
           ${user.company ? `<div class="text-small text-muted">${icon('org', 14)} ${esc(user.company)}</div>` : ''}
           ${user.location ? `<div class="text-small text-muted">${icon('globe', 14)} ${esc(user.location)}</div>` : ''}
+          <a href="#/settings" class="btn btn-sm w-full mt-3">Edit profile &amp; tokens</a>
         </aside>
         <section>
           <h3 class="mb-2">Pinned</h3>
@@ -55,10 +58,10 @@ export async function renderProfile(el, login) {
             `).join('') || '<div class="text-muted">No pinned repositories.</div>'}
           </div>
 
-          <h3 class="mb-2">Contributions in the last year</h3>
+          <h3 class="mb-2">${totalContribs} contribution${totalContribs === 1 ? '' : 's'} in the last year</h3>
           <div class="gh-card mb-3">
             <div class="gh-card-body" style="overflow-x:auto">
-              ${buildHeatmap(user.login)}
+              ${buildRealHeatmap(user.contributions)}
             </div>
           </div>
 
